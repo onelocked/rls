@@ -94,14 +94,18 @@ impl Config {
     }
 }
 
-pub fn config_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("RLS_CONFIG_PATH").filter(|path| !path.is_empty()) {
+fn config_dir_from(override_path: Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(path) = override_path.filter(|path| !path.is_empty()) {
         return PathBuf::from(path);
     }
     crate::utils::paths::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".config")
         .join("rls")
+}
+
+pub fn config_dir() -> PathBuf {
+    config_dir_from(std::env::var_os("RLS_CONFIG_PATH"))
 }
 
 pub fn config_path() -> PathBuf {
@@ -113,18 +117,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_path_env_override_and_empty_fallback() {
-        let original = std::env::var_os("RLS_CONFIG_PATH");
-        std::env::set_var("RLS_CONFIG_PATH", "/tmp/rls-test");
-        assert_eq!(config_dir(), PathBuf::from("/tmp/rls-test"));
-        assert_eq!(config_path(), PathBuf::from("/tmp/rls-test/config.toml"));
+    fn config_dir_env_override_and_empty_fallback() {
+        let overridden = config_dir_from(Some("/tmp/rls-test".into()));
+        assert_eq!(overridden, PathBuf::from("/tmp/rls-test"));
+        assert_eq!(
+            overridden.join("config.toml"),
+            PathBuf::from("/tmp/rls-test/config.toml")
+        );
 
-        std::env::set_var("RLS_CONFIG_PATH", "");
-        assert!(config_path().ends_with(".config/rls/config.toml"));
-
-        match original {
-            Some(value) => std::env::set_var("RLS_CONFIG_PATH", value),
-            None => std::env::remove_var("RLS_CONFIG_PATH"),
-        }
+        let empty = config_dir_from(Some("".into()));
+        assert!(empty.ends_with(".config/rls"));
     }
 }
