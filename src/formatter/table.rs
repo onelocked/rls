@@ -363,16 +363,22 @@ impl TableFormatter {
         let header_color = Self::get_header_color();
         let colored_pipe = "│".color(border_color.clone()).to_string();
 
-        let mut output =
-            String::with_capacity(files.len() * self.columns.len() * 12 + 64);
+        let text_bytes: usize = rows
+            .iter()
+            .map(|cells| cells.iter().map(|cell| cell.text.len()).sum::<usize>())
+            .sum();
+        let row_overhead = self.columns.len() * (colored_pipe.len() + 2) + 1;
+        let mut output = String::with_capacity(
+            text_bytes + rows.len() * row_overhead + widths.iter().sum::<usize>() + 64,
+        );
         output.push_str(&Self::create_top_border(&widths, &border_color));
         output.push('\n');
         Self::push_header(&headers, &widths, &header_color, &colored_pipe, &mut output);
         output.push_str(&Self::create_separator(&widths, &border_color));
         output.push('\n');
 
-        for cells in &rows {
-            Self::create_row(cells, &widths, &alignments, &colored_pipe, &mut output);
+        for cells in rows {
+            Self::create_row(&cells, &widths, &alignments, &colored_pipe, &mut output);
         }
 
         output.push_str(&Self::create_bottom_border(&widths, &border_color));
