@@ -1,6 +1,5 @@
 use crate::config::Config;
 use std::ffi::OsString;
-use std::io::IsTerminal;
 
 pub struct Args {
     pub directories: Vec<String>,
@@ -148,7 +147,9 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
 
     ParseOutcome::Run(Args {
         directories,
-        show_icons: icons.unwrap_or(config.show_icons && std::io::stdout().is_terminal()),
+        show_icons: icons.unwrap_or_else(|| {
+            config.show_icons && crate::utils::tty::stdout_is_terminal()
+        }),
         no_color,
         show_hidden,
         show_user_group,
