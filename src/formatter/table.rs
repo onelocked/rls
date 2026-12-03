@@ -284,10 +284,28 @@ impl TableFormatter {
             ColumnKey::Permissions => {
                 colorize_permissions(metadata.permissions, Some(&self.permission_format))
             }
-            ColumnKey::Size => colorize_size(metadata.size).to_string(),
+            ColumnKey::Size => {
+                if theme::is_no_color() {
+                    color::size_text(metadata.size)
+                } else {
+                    colorize_size(metadata.size).to_string()
+                }
+            }
             ColumnKey::Modified => self.format_timestamp(metadata.modified),
-            ColumnKey::User => colorize_user(&lookup_user(metadata.uid)).to_string(),
-            ColumnKey::Group => colorize_group(&lookup_group(metadata.gid)).to_string(),
+            ColumnKey::User => {
+                if theme::is_no_color() {
+                    lookup_user(metadata.uid).to_string()
+                } else {
+                    colorize_user(&lookup_user(metadata.uid)).to_string()
+                }
+            }
+            ColumnKey::Group => {
+                if theme::is_no_color() {
+                    lookup_group(metadata.gid).to_string()
+                } else {
+                    colorize_group(&lookup_group(metadata.gid)).to_string()
+                }
+            }
             ColumnKey::Name => render_entry_name(entry, self.show_icons),
         }
     }
@@ -297,7 +315,11 @@ impl TableFormatter {
             return "-".to_string();
         }
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        colorize_date(&time).to_string()
+        if theme::is_no_color() {
+            color::date_text(&time)
+        } else {
+            colorize_date(&time).to_string()
+        }
     }
 
     pub fn format(&self, files: &[Entry]) -> String {

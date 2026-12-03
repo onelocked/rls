@@ -121,8 +121,8 @@ pub fn colorize_icon_as(icon: &str, path: &Path, kind: FileKind) -> ColoredStrin
     }
 }
 
-pub fn colorize_size(size: u64) -> ColoredString {
-    let formatted = if size < 1024 {
+pub fn size_text(size: u64) -> String {
+    if size < 1024 {
         format!("{}B", size)
     } else if size < 1024 * 1024 {
         format!("{:.1}K", size as f64 / 1024.0)
@@ -130,7 +130,11 @@ pub fn colorize_size(size: u64) -> ColoredString {
         format!("{:.1}M", size as f64 / (1024.0 * 1024.0))
     } else {
         format!("{:.1}G", size as f64 / (1024.0 * 1024.0 * 1024.0))
-    };
+    }
+}
+
+pub fn colorize_size(size: u64) -> ColoredString {
+    let formatted = size_text(size);
 
     if is_no_color() {
         formatted.normal()
@@ -553,6 +557,10 @@ fn format_date(date: &std::time::SystemTime, format: &str) -> String {
             String::from_utf8_lossy(&buf[..n]).into_owned()
         }
     }
+}
+
+pub fn date_text(date: &std::time::SystemTime) -> String {
+    format_date(date, "%b %d %H:%M")
 }
 
 pub fn colorize_date_text(formatted: String) -> ColoredString {
