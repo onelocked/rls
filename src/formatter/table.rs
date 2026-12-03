@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn format_timestamp_reuses_same_minute() {
-        let formatter = TableFormatter::new(false, [super::column_config::ColumnKey::Name; 6], 0);
+        let formatter = TableFormatter::new(false, [super::super::column_config::ColumnKey::Name; 6], 0);
         let first = formatter.format_timestamp(1_700_000_000);
         assert_eq!(first, formatter.format_timestamp(1_700_000_000));
         assert_eq!(first, formatter.format_timestamp(1_700_000_030));
