@@ -4,6 +4,7 @@ use crate::formatter::{TableFormatter, column_config::ColumnKey};
 use crate::lister;
 use crate::sorter::{SortOptions, sort_entries};
 use crate::utils::fs_metadata;
+use std::ffi::OsString;
 use std::fs::DirEntry;
 use std::io::{Result, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -63,8 +64,8 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
     {
         let name = path
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| directory.to_string());
+            .map(OsString::from)
+            .unwrap_or_else(|| OsString::from(directory));
         let mut metadata = fs_metadata::from_metadata(&metadata);
         if args.show_hidden && metadata.is_symlink {
             metadata.link_target = read_link_target(path);
@@ -74,7 +75,7 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
 
     let entries = lister::read_dir(directory)?;
 
-    let candidates: Vec<(String, DirEntry)> = entries
+    let candidates: Vec<(OsString, DirEntry)> = entries
         .into_iter()
         .filter_map(|entry| candidate(entry, args.show_hidden))
         .collect();
@@ -92,7 +93,7 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         .collect())
 }
 
-fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(String, DirEntry)> {
+fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(OsString, DirEntry)> {
     let os_name = entry.file_name();
     let bytes = os_name.as_bytes();
     // read_dir never yields these; guard explicit walkers that might.
@@ -102,14 +103,11 @@ fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(String, DirEntry)> {
     if !show_hidden && bytes.first() == Some(&b'.') {
         return None;
     }
-    let name = os_name
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned());
-    Some((name, entry))
+    Some((os_name, entry))
 }
 
 fn sequential_metadata(
-    candidates: &[(String, DirEntry)],
+    candidates: &[(OsString, DirEntry)],
     show_link_target: bool,
 ) -> Vec<Option<EntryMetadata>> {
     candidates
@@ -119,7 +117,7 @@ fn sequential_metadata(
 }
 
 fn parallel_metadata(
-    candidates: &[(String, DirEntry)],
+    candidates: &[(OsString, DirEntry)],
     show_link_target: bool,
 ) -> Vec<Option<EntryMetadata>> {
     let threads = std::thread::available_parallelism()
@@ -187,7 +185,7 @@ mod tests {
         let args = args_for(&dir);
         let entries = collect_entries(&args.directories[0], &args).unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "file.txt");
+        assert_eq!(entries[0].name.to_str(), Some("file.txt"));
         assert_eq!(entries[0].metadata.size, 5);
 
         fs::remove_dir_all(&dir).unwrap();
@@ -205,7 +203,7 @@ mod tests {
         let names: Vec<String> = collect_entries(&args.directories[0], &args)
             .unwrap()
             .into_iter()
-            .map(|entry| entry.name)
+            .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["visible"]);
 
@@ -213,7 +211,7 @@ mod tests {
         let mut names: Vec<String> = collect_entries(&args.directories[0], &args)
             .unwrap()
             .into_iter()
-            .map(|entry| entry.name)
+            .map(|entry| entry.name.to_string_lossy().into_owned())
             .collect();
         names.sort();
         assert_eq!(names, [".hidden", "visible"]);

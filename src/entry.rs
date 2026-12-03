@@ -1,6 +1,8 @@
+use std::ffi::OsString;
+
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
-    pub name: String,
+    pub name: OsString,
     pub metadata: EntryMetadata,
 }
 

@@ -16,15 +16,17 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
     let any_foldable = !options.case_sensitive
         && entries
             .iter()
-            .any(|entry| entry.name.chars().any(needs_fold));
+            .any(|entry| entry.name.to_string_lossy().chars().any(needs_fold));
 
     if options.case_sensitive || !any_foldable {
         entries.sort_unstable_by(|a, b| {
+            let na = a.name.to_string_lossy();
+            let nb = b.name.to_string_lossy();
             group_cmp(a, b, options.dirs_first).then_with(|| {
                 if options.natural {
-                    natural_cmp(&a.name, &b.name)
+                    natural_cmp(&na, &nb)
                 } else {
-                    a.name.cmp(&b.name)
+                    na.cmp(&nb)
                 }
             })
         });
@@ -32,17 +34,16 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
         let mut keyed: Vec<(Option<String>, Entry)> = entries
             .drain(..)
             .map(|entry| {
-                let folded = entry
-                    .name
-                    .chars()
-                    .any(needs_fold)
-                    .then(|| entry.name.to_lowercase());
+                let name = entry.name.to_string_lossy();
+                let folded = name.chars().any(needs_fold).then(|| name.to_lowercase());
                 (folded, entry)
             })
             .collect();
         keyed.sort_unstable_by(|(ka, a), (kb, b)| {
-            let ka = ka.as_deref().unwrap_or(&a.name);
-            let kb = kb.as_deref().unwrap_or(&b.name);
+            let na = a.name.to_string_lossy();
+            let nb = b.name.to_string_lossy();
+            let ka = ka.as_deref().unwrap_or(&na);
+            let kb = kb.as_deref().unwrap_or(&nb);
             group_cmp(a, b, options.dirs_first)
                 .then_with(|| {
                     if options.natural {
@@ -51,7 +52,7 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
                         ka.cmp(kb)
                     }
                 })
-                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| na.cmp(&nb))
         });
         entries.extend(keyed.into_iter().map(|(_, entry)| entry));
     }
@@ -125,7 +126,7 @@ mod tests {
 
     fn entry(path: &str, is_dir: bool) -> Entry {
         Entry {
-            name: path.to_string(),
+            name: path.to_string().into(),
             metadata: crate::entry::EntryMetadata {
                 is_dir,
                 ..Default::default()
@@ -133,8 +134,11 @@ mod tests {
         }
     }
 
-    fn names(entries: &[Entry]) -> Vec<&str> {
-        entries.iter().map(|entry| entry.name.as_str()).collect()
+    fn names(entries: &[Entry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect()
     }
 
     #[test]
