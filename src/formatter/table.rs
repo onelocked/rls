@@ -341,7 +341,8 @@ impl TableFormatter {
         let header_color = Self::get_header_color();
         let colored_pipe = "│".color(border_color.clone()).to_string();
 
-        let mut output = String::new();
+        let mut output =
+            String::with_capacity(files.len() * self.columns.len() * 12 + 64);
         output.push_str(&Self::create_top_border(&widths, &border_color));
         output.push('\n');
         Self::push_header(&headers, &widths, &header_color, &colored_pipe, &mut output);

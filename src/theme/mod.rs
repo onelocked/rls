@@ -324,13 +324,9 @@ pub fn load_theme(name: &str) -> Option<Theme> {
         .join("themes")
         .join(format!("{}.toml", name));
 
-    if theme_file.exists() {
-        fs::read_to_string(&theme_file)
-            .ok()
-            .and_then(|content| toml::from_str(&content).ok())
-    } else {
-        None
-    }
+    fs::read_to_string(&theme_file)
+        .ok()
+        .and_then(|content| toml::from_str(&content).ok())
 }
 
 /// Theme color for an entry whose kind is already known, without touching

@@ -25,11 +25,21 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
             })
         });
     } else {
-        let mut keyed: Vec<(String, Entry)> = entries
+        let mut keyed: Vec<(Option<String>, Entry)> = entries
             .drain(..)
-            .map(|entry| (entry.name.to_lowercase(), entry))
+            .map(|entry| {
+                // Most names are already lowercase; skip the owned key then.
+                let folded = entry
+                    .name
+                    .chars()
+                    .any(|c| c.is_uppercase())
+                    .then(|| entry.name.to_lowercase());
+                (folded, entry)
+            })
             .collect();
         keyed.sort_by(|(ka, a), (kb, b)| {
+            let ka = ka.as_deref().unwrap_or(&a.name);
+            let kb = kb.as_deref().unwrap_or(&b.name);
             group_cmp(a, b, options.dirs_first)
                 .then_with(|| {
                     if options.natural {

@@ -12,7 +12,8 @@ use crate::utils::fs_metadata;
 use std::path::{Path, PathBuf};
 
 /// At and above this many candidates, metadata is gathered on several threads.
-const PARALLEL_THRESHOLD: usize = 1024;
+/// `lstat` is the dominant per-entry cost, so threads pay off well below 1k.
+const PARALLEL_THRESHOLD: usize = 256;
 const MAX_THREADS: usize = 8;
 
 pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<()> {
