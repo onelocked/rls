@@ -14,8 +14,13 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
         return;
     }
 
-    if options.case_sensitive {
-        entries.sort_by(|a, b| {
+    let any_foldable = !options.case_sensitive
+        && entries
+            .iter()
+            .any(|entry| entry.name.chars().any(needs_fold));
+
+    if options.case_sensitive || !any_foldable {
+        entries.sort_unstable_by(|a, b| {
             group_cmp(a, b, options.dirs_first).then_with(|| {
                 if options.natural {
                     natural_cmp(&a.name, &b.name)
@@ -33,18 +38,12 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
                 let folded = entry
                     .name
                     .chars()
-                    .any(|c| {
-                        if c.is_ascii() {
-                            c.is_ascii_uppercase()
-                        } else {
-                            c.to_lowercase().next() != Some(c)
-                        }
-                    })
+                    .any(needs_fold)
                     .then(|| entry.name.to_lowercase());
                 (folded, entry)
             })
             .collect();
-        keyed.sort_by(|(ka, a), (kb, b)| {
+        keyed.sort_unstable_by(|(ka, a), (kb, b)| {
             let ka = ka.as_deref().unwrap_or(&a.name);
             let kb = kb.as_deref().unwrap_or(&b.name);
             group_cmp(a, b, options.dirs_first)
@@ -58,6 +57,14 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
                 .then_with(|| a.name.cmp(&b.name))
         });
         entries.extend(keyed.into_iter().map(|(_, entry)| entry));
+    }
+}
+
+fn needs_fold(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_uppercase()
+    } else {
+        c.to_lowercase().next() != Some(c)
     }
 }
 
