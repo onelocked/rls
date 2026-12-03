@@ -1,9 +1,7 @@
 use crate::entry::EntryMetadata;
 use colored::*;
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
 
 static NO_COLOR: AtomicBool = AtomicBool::new(false);
 
@@ -151,23 +149,12 @@ pub fn colorize_user(user: &str) -> ColoredString {
     }
 }
 
-static PERMISSION_CACHE: LazyLock<Mutex<HashMap<u32, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
 pub fn colorize_permissions(mode: u32) -> String {
     if is_no_color() {
-        return format_permissions_no_color(mode);
+        format_permissions_no_color(mode)
+    } else {
+        format_octal_permissions(mode)
     }
-
-    let Ok(mut cache) = PERMISSION_CACHE.lock() else {
-        return format_octal_permissions(mode);
-    };
-    if let Some(cached) = cache.get(&mode) {
-        return cached.clone();
-    }
-    let rendered = format_octal_permissions(mode);
-    cache.insert(mode, rendered.clone());
-    rendered
 }
 
 fn octal_file_type(mode: u32) -> &'static str {
