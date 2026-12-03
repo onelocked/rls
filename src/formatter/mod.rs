@@ -8,8 +8,6 @@ mod table;
 
 pub use table::TableFormatter;
 
-/// Renders an entry's colored name and optional icon without touching the
-/// filesystem, using the metadata collected while listing.
 pub(crate) fn render_entry_name(entry: &Entry, show_icons: bool) -> String {
     let path = Path::new(&entry.name);
     let kind = FileKind::of_entry(path, &entry.metadata);

@@ -46,7 +46,6 @@ impl TableFormatter {
 
     const PADDING: usize = 1;
 
-    /// Visible column count, ignoring CSI sequences and OSC strings.
     fn visible_width(s: &str) -> usize {
         if !s.as_bytes().contains(&0x1b) {
             return s.width();
@@ -192,8 +191,6 @@ impl TableFormatter {
         out.push('\n');
     }
 
-    /// Clips `content` to `max` visible columns, ending with an ellipsis.
-    /// SGR escape codes are copied through and the style is reset afterwards.
     fn truncate_cell(content: &str, max: usize) -> String {
         if Self::visible_width(content) <= max {
             return content.to_string();
@@ -253,7 +250,6 @@ impl TableFormatter {
         out
     }
 
-    /// Shrinks the widest columns until their total fits `budget`.
     fn shrink_to_budget(widths: &mut [usize], budget: usize) {
         let mut total: usize = widths.iter().sum();
         while total > budget {

@@ -13,8 +13,6 @@ use std::fs::DirEntry;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// At and above this many candidates, metadata is gathered on several threads.
-/// `lstat` is the dominant per-entry cost, so threads pay off well below 1k.
 const PARALLEL_THRESHOLD: usize = 256;
 const MAX_THREADS: usize = 8;
 
@@ -54,8 +52,6 @@ pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<(
 fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
     let path = Path::new(directory);
 
-    // One stat decides whether the command named a single target. Regular
-    // files and symlinks (even symlinks to directories) list on their own.
     if let Some(metadata) = path
         .symlink_metadata()
         .ok()
@@ -95,7 +91,7 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
 fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(String, DirEntry)> {
     let os_name = entry.file_name();
     let bytes = os_name.as_bytes();
-    // `read_dir` never yields these; guard explicit walkers that might.
+    // read_dir never yields these; guard explicit walkers that might.
     if bytes == b"." || bytes == b".." {
         return None;
     }
@@ -126,7 +122,6 @@ fn parallel_metadata(
         .map(|count| count.get())
         .unwrap_or(1)
         .min(MAX_THREADS);
-    // A scoped thread on a single CPU only adds clone/join overhead.
     if threads == 1 {
         return sequential_metadata(candidates, show_link_target);
     }
@@ -146,11 +141,7 @@ fn parallel_metadata(
     metadata
 }
 
-/// Stats an entry without following symlinks, plus the link target when
-/// requested. The readlink only runs for symlinks, so plain listings pay
-/// no extra syscall or allocation.
 fn entry_metadata(entry: &DirEntry, show_link_target: bool) -> Option<EntryMetadata> {
-    // Removed between reading the directory and inspecting it.
     let metadata = entry.metadata().ok()?;
     let mut metadata = fs_metadata::from_metadata(&metadata);
     if show_link_target && metadata.is_symlink {

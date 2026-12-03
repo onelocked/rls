@@ -47,7 +47,6 @@ impl Default for SortConfig {
     }
 }
 
-// Unknown keys are ignored, so configs from the full rls build still load.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Config {

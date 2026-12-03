@@ -15,8 +15,7 @@ pub fn get_theme() -> &'static Theme {
     CURRENT_THEME.get_or_init(Theme::default)
 }
 
-// Theme colors resolved once on first render, after `set_no_color` has run.
-#[allow(dead_code)] // `file`/`directory` are resolved here but selected in theme.
+#[allow(dead_code)]
 struct ResolvedColors {
     file: Color,
     directory: Color,
@@ -52,8 +51,6 @@ static RESOLVED: LazyLock<ResolvedColors> = LazyLock::new(|| {
     }
 });
 
-/// What kind of entry a name is rendered for. Formatters that already hold
-/// entry metadata pass it in so rendering a name never touches the filesystem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
     Directory,
@@ -82,7 +79,6 @@ fn display_name(path: &Path) -> std::borrow::Cow<'_, str> {
         .unwrap_or_else(|| path.to_string_lossy())
 }
 
-/// Applies the theme style for `kind` to arbitrary text (a name or an icon).
 fn style_as(text: String, path: &Path, kind: FileKind) -> ColoredString {
     if is_no_color() {
         return text.normal();
@@ -100,7 +96,6 @@ fn style_as(text: String, path: &Path, kind: FileKind) -> ColoredString {
 
 pub fn colorize_file_name_as(path: &Path, kind: FileKind) -> ColoredString {
     let name = display_name(path);
-    // "." and "/" have no file name; don't decorate them as "./" or "//".
     let text = if kind == FileKind::Directory && path.file_name().is_some() {
         format!("{}/", name)
     } else {
@@ -109,13 +104,11 @@ pub fn colorize_file_name_as(path: &Path, kind: FileKind) -> ColoredString {
     style_as(text, path, kind)
 }
 
-/// Colors an icon to match the entry it decorates.
 pub fn colorize_icon_as(icon: &str, path: &Path, kind: FileKind) -> ColoredString {
     if is_no_color() {
         return icon.normal();
     }
     match kind {
-        // Underlining the icon of a symlink looks like a rendering glitch.
         FileKind::Symlink => icon.color(RESOLVED.symlink),
         _ => style_as(icon.to_string(), path, kind).bold(),
     }
@@ -531,8 +524,7 @@ fn format_date(date: &std::time::SystemTime, format: &str) -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0) as libc::time_t;
 
-    // SAFETY: `tm` is fully initialized and `localtime_r` writes into it;
-    // `strftime` reads it and writes at most `buf.len()` bytes.
+    // SAFETY: `tm` is fully initialized and `localtime_r` writes into it; `strftime` reads it and writes at most `buf.len()` bytes.
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&secs, &mut tm).is_null() {

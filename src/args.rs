@@ -51,7 +51,6 @@ fn print_version() {
     println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 }
 
-/// Handles `--help` and `--version` before config or theme files are touched.
 pub fn handle_early_flags() {
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {

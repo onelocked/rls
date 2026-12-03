@@ -5,8 +5,6 @@ use std::path::Path;
 const DEFAULT_ICON: &str = "\u{f016}";
 const FOLDER_ICON: &str = "\u{f07b}";
 
-/// Lowercases only when the input actually has uppercase ASCII, so the common
-/// all-lowercase path allocates nothing.
 fn lowercase(s: &str) -> Cow<'_, str> {
     if s.bytes().any(|b| b.is_ascii_uppercase()) {
         Cow::Owned(s.to_ascii_lowercase())
@@ -15,8 +13,6 @@ fn lowercase(s: &str) -> Cow<'_, str> {
     }
 }
 
-/// A `match` over string literals compiles to a length switch plus byte
-/// comparisons: no hash map, no hashing, no per-entry allocation.
 fn extension_icon(ext: &str) -> &'static str {
     match ext {
         "rs" | "rs-lib" | "rs-mod" => "\u{e7a8}",
@@ -148,8 +144,6 @@ fn folder_icon(path: &Path) -> &'static str {
     }
 }
 
-/// Overrides the extension lookup for names that would otherwise get a generic
-/// icon. The `.nix` files need no entry here: their extension already matches.
 fn special_file_icon(filename: &str) -> Option<&'static str> {
     match filename {
         "cargo.toml" => Some("\u{e7a8}"),
@@ -169,12 +163,10 @@ fn special_file_icon(filename: &str) -> Option<&'static str> {
     }
 }
 
-/// Prefixes an already-colored name with an icon styled for `kind`.
 pub fn format_with_icon_as(path: &Path, kind: FileKind, name: String, show_icons: bool) -> String {
     if !show_icons {
         return name;
     }
-    // Symlinks get the icon of the link itself, not of a target directory.
     let icon = get_icon_as(path, kind == FileKind::Directory);
     format!("{} {}", colorize_icon_as(icon, path, kind), name)
 }

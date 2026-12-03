@@ -329,8 +329,6 @@ pub fn load_theme(name: &str) -> Option<Theme> {
         .and_then(|content| toml::from_str(&content).ok())
 }
 
-/// Theme color for an entry whose kind is already known, without touching
-/// the filesystem.
 pub fn get_file_color_as(path: &Path, is_dir: bool) -> Color {
     let theme = crate::utils::color::get_theme();
     let filename = path.file_name().map(|name| name.to_string_lossy());
@@ -402,9 +400,6 @@ pub fn get_file_color_as(path: &Path, is_dir: bool) -> Color {
     color_value_to_color(&theme.colors.file)
 }
 
-/// Special-file rules pre-split by match mode and color-resolved once.
-/// `*suffix` patterns match with `ends_with`, `prefix*` patterns with
-/// `starts_with`; everything else is an exact name.
 struct CompiledTheme {
     folder_exact: HashMap<String, Color>,
     folder_prefix: Vec<(String, Color)>,

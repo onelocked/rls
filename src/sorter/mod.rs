@@ -8,7 +8,6 @@ pub struct SortOptions {
     pub natural: bool,
 }
 
-/// Sorts entries by name, optionally grouping directories first.
 pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
     if entries.len() < 2 {
         return;
@@ -33,8 +32,6 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
         let mut keyed: Vec<(Option<String>, Entry)> = entries
             .drain(..)
             .map(|entry| {
-                // Most names are already lowercase; skip the owned key then.
-                // `is_uppercase` misses titlecase letters, so compare mappings.
                 let folded = entry
                     .name
                     .chars()
@@ -70,14 +67,12 @@ fn needs_fold(c: char) -> bool {
 
 fn group_cmp(a: &Entry, b: &Entry, dirs_first: bool) -> Ordering {
     if dirs_first {
-        // Like `ls --group-directories-first`: directories stay first.
         b.metadata.is_dir.cmp(&a.metadata.is_dir)
     } else {
         Ordering::Equal
     }
 }
 
-/// Compares strings treating runs of ASCII digits as numbers of any length.
 pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let (mut i, mut j) = (0, 0);
@@ -98,14 +93,11 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
                 .len()
                 .cmp(&b_digits.len())
                 .then_with(|| a_digits.cmp(b_digits))
-                // "01" sorts after "1" so equal values still have a stable order.
                 .then_with(|| (i - a_start).cmp(&(j - b_start)));
             if ordering != Ordering::Equal {
                 return ordering;
             }
         } else {
-            // Compare whole UTF-8 sequences byte-wise; ASCII digits never
-            // appear inside a multi-byte sequence.
             match a[i].cmp(&b[j]) {
                 Ordering::Equal => {
                     i += 1;
@@ -176,8 +168,6 @@ mod tests {
 
     #[test]
     fn case_insensitive_folds_titlecase() {
-        // U+1F88 is titlecase: `is_uppercase` is false, but it lowercases to
-        // U+1F80, which must sort before U+1F81.
         let mut entries = vec![entry("ᾁ", false), entry("ᾈ", false)];
         sort_entries(&mut entries, SortOptions::default());
         assert_eq!(names(&entries), ["ᾈ", "ᾁ"]);
