@@ -4,6 +4,7 @@ use crate::entry::{Entry, EntryMetadata};
 use crate::utils::color::{self, *};
 use colored::*;
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
@@ -22,6 +23,8 @@ struct Cell {
 pub struct TableFormatter {
     show_icons: bool,
     columns: Vec<ColumnKey>,
+    last_minute: Cell<u64>,
+    last_text: RefCell<Option<String>>,
 }
 
 impl TableFormatter {
@@ -29,6 +32,8 @@ impl TableFormatter {
         Self {
             show_icons,
             columns,
+            last_minute: Cell::new(u64::MAX),
+            last_text: RefCell::new(None),
         }
     }
 
@@ -287,12 +292,21 @@ impl TableFormatter {
         if seconds == 0 {
             return "-".to_string();
         }
+        let minute = seconds / 60;
+        if self.last_minute.get() == minute {
+            if let Some(text) = self.last_text.borrow().as_ref() {
+                return text.clone();
+            }
+        }
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        if color::is_no_color() {
+        let text = if color::is_no_color() {
             color::date_text(&time)
         } else {
             colorize_date(&time).to_string()
-        }
+        };
+        self.last_minute.set(minute);
+        *self.last_text.borrow_mut() = Some(text.clone());
+        text
     }
 
     pub fn format(&self, files: &[Entry]) -> String {
@@ -452,5 +466,13 @@ mod tests {
         let mut widths = [10, 3, 2];
         TableFormatter::shrink_to_budget(&mut widths, 10);
         assert_eq!(widths, [5, 3, 2]);
+    }
+
+    #[test]
+    fn format_timestamp_reuses_same_minute() {
+        let formatter = TableFormatter::new(false, Vec::new());
+        let first = formatter.format_timestamp(1_700_000_000);
+        assert_eq!(first, formatter.format_timestamp(1_700_000_000));
+        assert_eq!(first, formatter.format_timestamp(1_700_000_030));
     }
 }
