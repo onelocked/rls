@@ -1,0 +1,170 @@
+use crate::args::Args;
+use crate::config::Config;
+use crate::entry::{Entry, EntryMetadata};
+use crate::error::Result;
+use crate::formatter::{column_config::parse_columns, TableFormatter};
+use crate::lister;
+use crate::sorter::{sort_entries, SortOptions};
+use crate::utils::fs_metadata;
+use std::path::{Path, PathBuf};
+
+/// At and above this many candidates, metadata is gathered on several threads.
+const PARALLEL_THRESHOLD: usize = 1024;
+const MAX_THREADS: usize = 8;
+
+pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<()> {
+    let mut entries = collect_entries(directory, args)?;
+
+    sort_entries(
+        &mut entries,
+        SortOptions {
+            dirs_first: args.sort_dirs_first,
+            case_sensitive: args.sort_case_sensitive,
+            natural: args.sort_natural,
+        },
+    );
+
+    let formatter = TableFormatter::new(
+        args.show_icons,
+        config.permission_format.clone(),
+        parse_columns(&config.formatters.table.columns),
+    );
+    let output = formatter.format(&entries);
+    if !output.is_empty() {
+        println!("{}", output);
+    }
+
+    Ok(())
+}
+
+fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
+    let path = Path::new(directory);
+
+    // One stat decides whether the command named a single target. Regular
+    // files and symlinks (even symlinks to directories) list on their own.
+    if let Some(metadata) = path
+        .symlink_metadata()
+        .ok()
+        .filter(|metadata| !metadata.is_dir())
+    {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| directory.to_string());
+        return Ok(vec![Entry {
+            name,
+            metadata: fs_metadata::from_metadata(&metadata),
+        }]);
+    }
+
+    let paths = lister::read_dir(directory)?;
+
+    let candidates: Vec<(String, PathBuf)> = paths
+        .into_iter()
+        .filter_map(|path| candidate(path, args.no_dotfiles))
+        .collect();
+
+    let metadata = if candidates.len() < PARALLEL_THRESHOLD {
+        candidates
+            .iter()
+            .map(|(_, path)| path.symlink_metadata().ok().map(|m| fs_metadata::from_metadata(&m)))
+            .collect()
+    } else {
+        parallel_metadata(&candidates)
+    };
+
+    Ok(candidates
+        .into_iter()
+        .zip(metadata)
+        .filter_map(|((name, _), metadata)| metadata.map(|metadata| Entry { name, metadata }))
+        .collect())
+}
+
+fn candidate(path: PathBuf, no_dotfiles: bool) -> Option<(String, PathBuf)> {
+    let name = path.file_name()?.to_string_lossy();
+    // `read_dir` never yields these; guard explicit walkers that might.
+    if name == "." || name == ".." {
+        return None;
+    }
+    if no_dotfiles && name.starts_with('.') {
+        return None;
+    }
+    Some((name.into_owned(), path))
+}
+
+fn parallel_metadata(candidates: &[(String, PathBuf)]) -> Vec<Option<EntryMetadata>> {
+    let threads = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(MAX_THREADS);
+    let chunk = candidates.len().div_ceil(threads);
+    let mut metadata: Vec<Option<EntryMetadata>> = vec![None; candidates.len()];
+
+    std::thread::scope(|scope| {
+        for (slots, chunk) in metadata.chunks_mut(chunk).zip(candidates.chunks(chunk)) {
+            scope.spawn(move || {
+                for (slot, (_, path)) in slots.iter_mut().zip(chunk) {
+                    // Removed between reading the directory and inspecting it.
+                    *slot = path
+                        .symlink_metadata()
+                        .ok()
+                        .map(|metadata| fs_metadata::from_metadata(&metadata));
+                }
+            });
+        }
+    });
+
+    metadata
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn args_for(directory: &std::path::Path) -> Args {
+        Args {
+            directories: vec![directory.to_string_lossy().into_owned()],
+            show_icons: false,
+            no_color: true,
+            no_dotfiles: false,
+            sort_dirs_first: false,
+            sort_case_sensitive: true,
+            sort_natural: true,
+        }
+    }
+
+    #[test]
+    fn lists_file_with_metadata() {
+        let dir = std::env::temp_dir().join(format!("rls-listing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file.txt"), "hello").unwrap();
+
+        let args = args_for(&dir);
+        let entries = collect_entries(&args.directories[0], &args).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "file.txt");
+        assert_eq!(entries[0].metadata.size, 5);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn large_directories_stat_in_parallel() {
+        let dir =
+            std::env::temp_dir().join(format!("rls-listing-large-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..PARALLEL_THRESHOLD + 1 {
+            fs::write(dir.join(format!("f{i}")), "").unwrap();
+        }
+
+        let args = args_for(&dir);
+        let entries = collect_entries(&args.directories[0], &args).unwrap();
+        assert_eq!(entries.len(), PARALLEL_THRESHOLD + 1);
+        assert!(entries.iter().all(|entry| !entry.name.is_empty()));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
