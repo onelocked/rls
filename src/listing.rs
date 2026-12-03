@@ -31,12 +31,20 @@ pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
         },
     );
 
-    let mut columns = DEFAULT_COLUMNS.to_vec();
+    let columns = [
+        DEFAULT_COLUMNS[0].clone(),
+        DEFAULT_COLUMNS[1].clone(),
+        DEFAULT_COLUMNS[2].clone(),
+        DEFAULT_COLUMNS[3].clone(),
+        ColumnKey::User,
+        ColumnKey::Group,
+    ];
+    let mut column_count = DEFAULT_COLUMNS.len();
     if args.show_hidden {
-        columns.extend([ColumnKey::User, ColumnKey::Group]);
+        column_count += 2;
     }
-    let formatter = TableFormatter::new(args.show_icons, columns);
-    let mut output = formatter.format(&entries);
+    let formatter = TableFormatter::new(args.show_icons, columns, column_count);
+    let output = formatter.format(&entries);
     if !output.is_empty() {
         output.push('\n');
         std::io::stdout().lock().write_all(output.as_bytes())?;

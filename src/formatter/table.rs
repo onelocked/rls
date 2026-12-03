@@ -25,15 +25,18 @@ pub struct TableFormatter {
     columns: Vec<ColumnKey>,
     last_minute: Cell<u64>,
     last_text: RefCell<Option<String>>,
+    columns: [ColumnKey; 6],
+    column_count: usize,
 }
 
 impl TableFormatter {
-    pub fn new(show_icons: bool, columns: Vec<ColumnKey>) -> Self {
+    pub fn new(show_icons: bool, columns: [ColumnKey; 6], column_count: usize) -> Self {
         Self {
             show_icons,
             columns,
             last_minute: Cell::new(u64::MAX),
             last_text: RefCell::new(None),
+            column_count,
         }
     }
 
@@ -314,8 +317,7 @@ impl TableFormatter {
             return String::new();
         }
 
-        let headers: Vec<String> = self
-            .columns
+        let headers: Vec<String> = self.columns[..self.column_count]
             .iter()
             .map(|column| column.header_label().to_string())
             .collect();
@@ -326,8 +328,8 @@ impl TableFormatter {
         let mut rows = Vec::with_capacity(files.len());
 
         for entry in files {
-            let mut cells = Vec::with_capacity(self.columns.len());
-            for (idx, column) in self.columns.iter().enumerate() {
+            let mut cells = Vec::with_capacity(self.column_count);
+            for (idx, column) in self.columns[..self.column_count].iter().enumerate() {
                 let text = self.render_column(entry, &entry.metadata, column);
                 let width = Self::visible_width(&text);
                 if width > widths[idx] {
@@ -340,12 +342,15 @@ impl TableFormatter {
 
         if crate::utils::tty::stdout_is_terminal() {
             if let Some(term_width) = Self::terminal_width() {
-                let overhead = self.columns.len() * (Self::PADDING * 2 + 1) + 1;
+                let overhead = self.column_count * (Self::PADDING * 2 + 1) + 1;
                 Self::shrink_to_budget(&mut widths, term_width.saturating_sub(overhead));
             }
         }
 
-        let alignments: Vec<bool> = self.columns.iter().map(ColumnKey::align_right).collect();
+        let alignments: Vec<bool> = self.columns[..self.column_count]
+            .iter()
+            .map(ColumnKey::align_right)
+            .collect();
         let border_color = Self::get_border_color();
         let header_color = Self::get_header_color();
         let colored_pipe = "│".color(border_color.clone()).to_string();
@@ -354,7 +359,7 @@ impl TableFormatter {
             .iter()
             .map(|cells| cells.iter().map(|cell| cell.text.len()).sum::<usize>())
             .sum();
-        let row_overhead = self.columns.len() * (colored_pipe.len() + 2) + 1;
+        let row_overhead = self.column_count * (colored_pipe.len() + 2) + 1;
         let mut output = String::with_capacity(
             text_bytes + rows.len() * row_overhead + widths.iter().sum::<usize>() + 64,
         );
