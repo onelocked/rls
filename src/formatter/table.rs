@@ -5,7 +5,6 @@ use crate::utils::color::{self, *};
 use colored::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::IsTerminal;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -325,7 +324,7 @@ impl TableFormatter {
             rows.push(cells);
         }
 
-        if std::io::stdout().is_terminal() {
+        if crate::utils::tty::stdout_is_terminal() {
             if let Some(term_width) = Self::terminal_width() {
                 let overhead = self.columns.len() * (Self::PADDING * 2 + 1) + 1;
                 Self::shrink_to_budget(&mut widths, term_width.saturating_sub(overhead));

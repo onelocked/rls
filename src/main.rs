@@ -7,7 +7,6 @@ mod sorter;
 mod utils;
 
 use args::Args;
-use std::io::IsTerminal;
 
 fn main() {
     match run() {
@@ -33,7 +32,7 @@ fn run() -> std::io::Result<bool> {
 
     let args = Args::parse();
 
-    let no_color = args.no_color || !std::io::stdout().is_terminal();
+    let no_color = args.no_color || !utils::tty::stdout_is_terminal();
     utils::color::set_no_color(no_color);
     if no_color {
         colored::control::set_override(false);
