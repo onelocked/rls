@@ -466,16 +466,18 @@ fn format_permissions_no_color(mode: u32, format: Option<&str>) -> String {
         }
         _ => {
             let file_type = if mode & 0o170000 == 0o120000 {
-                "l"
+                'l'
             } else if mode & 0o170000 == 0o040000 {
-                "d"
+                'd'
             } else {
-                "-"
+                '-'
             };
-            let user = triplet_no_color(mode, 6);
-            let group = triplet_no_color(mode, 3);
-            let other = triplet_no_color(mode, 0);
-            format!("{}{}{}{}", file_type, user, group, other)
+            let mut out = String::with_capacity(10);
+            out.push(file_type);
+            push_triplet_no_color(&mut out, mode, 6);
+            push_triplet_no_color(&mut out, mode, 3);
+            push_triplet_no_color(&mut out, mode, 0);
+            out
         }
     }
 }
@@ -505,20 +507,10 @@ fn triplet(mode: u32, shift: u32) -> String {
     format!("{}{}{}", r, w, x)
 }
 
-fn triplet_no_color(mode: u32, shift: u32) -> String {
-    let r = if mode >> (shift + 2) & 1u32 != 0 {
-        "r"
-    } else {
-        "-"
-    };
-    let w = if mode >> (shift + 1) & 1u32 != 0 {
-        "w"
-    } else {
-        "-"
-    };
-    let x = if mode >> shift & 1u32 != 0 { "x" } else { "-" };
-
-    format!("{}{}{}", r, w, x)
+fn push_triplet_no_color(out: &mut String, mode: u32, shift: u32) {
+    out.push(if mode >> (shift + 2) & 1u32 != 0 { 'r' } else { '-' });
+    out.push(if mode >> (shift + 1) & 1u32 != 0 { 'w' } else { '-' });
+    out.push(if mode >> shift & 1u32 != 0 { 'x' } else { '-' });
 }
 
 pub fn colorize_date(date: &std::time::SystemTime) -> ColoredString {
