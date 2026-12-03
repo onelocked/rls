@@ -77,10 +77,7 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         .collect();
 
     let metadata = if candidates.len() < PARALLEL_THRESHOLD {
-        candidates
-            .iter()
-            .map(|(_, path)| path.symlink_metadata().ok().map(|m| fs_metadata::from_metadata(&m)))
-            .collect()
+        sequential_metadata(&candidates)
     } else {
         parallel_metadata(&candidates)
     };
@@ -104,11 +101,27 @@ fn candidate(path: PathBuf, show_hidden: bool) -> Option<(String, PathBuf)> {
     Some((name.into_owned(), path))
 }
 
+fn sequential_metadata(candidates: &[(String, PathBuf)]) -> Vec<Option<EntryMetadata>> {
+    candidates
+        .iter()
+        .map(|(_, path)| {
+            // Removed between reading the directory and inspecting it.
+            path.symlink_metadata()
+                .ok()
+                .map(|metadata| fs_metadata::from_metadata(&metadata))
+        })
+        .collect()
+}
+
 fn parallel_metadata(candidates: &[(String, PathBuf)]) -> Vec<Option<EntryMetadata>> {
     let threads = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
         .min(MAX_THREADS);
+    // A scoped thread on a single CPU only adds clone/join overhead.
+    if threads == 1 {
+        return sequential_metadata(candidates);
+    }
     let chunk = candidates.len().div_ceil(threads);
     let mut metadata: Vec<Option<EntryMetadata>> = vec![None; candidates.len()];
 

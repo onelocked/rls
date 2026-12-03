@@ -29,10 +29,17 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
             .drain(..)
             .map(|entry| {
                 // Most names are already lowercase; skip the owned key then.
+                // `is_uppercase` misses titlecase letters, so compare mappings.
                 let folded = entry
                     .name
                     .chars()
-                    .any(|c| c.is_uppercase())
+                    .any(|c| {
+                        if c.is_ascii() {
+                            c.is_ascii_uppercase()
+                        } else {
+                            c.to_lowercase().next() != Some(c)
+                        }
+                    })
                     .then(|| entry.name.to_lowercase());
                 (folded, entry)
             })
@@ -158,6 +165,15 @@ mod tests {
         };
         sort_entries(&mut entries, options);
         assert_eq!(names(&entries), ["dir", "b.txt", "file2", "File10"]);
+    }
+
+    #[test]
+    fn case_insensitive_folds_titlecase() {
+        // U+1F88 is titlecase: `is_uppercase` is false, but it lowercases to
+        // U+1F80, which must sort before U+1F81.
+        let mut entries = vec![entry("ᾁ", false), entry("ᾈ", false)];
+        sort_entries(&mut entries, SortOptions::default());
+        assert_eq!(names(&entries), ["ᾈ", "ᾁ"]);
     }
 
     #[test]
