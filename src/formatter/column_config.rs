@@ -13,14 +13,14 @@ impl ColumnKey {
         matches!(self, ColumnKey::Size)
     }
 
-    pub fn header_label(&self) -> String {
+    pub fn header_label(&self) -> &'static str {
         match self {
-            ColumnKey::Permissions => "Mode".to_string(),
-            ColumnKey::Size => "Size".to_string(),
-            ColumnKey::Modified => "Modified".to_string(),
-            ColumnKey::User => "User".to_string(),
-            ColumnKey::Group => "Group".to_string(),
-            ColumnKey::Name => "Name".to_string(),
+            ColumnKey::Permissions => "Mode",
+            ColumnKey::Size => "Size",
+            ColumnKey::Modified => "Modified",
+            ColumnKey::User => "User",
+            ColumnKey::Group => "Group",
+            ColumnKey::Name => "Name",
         }
     }
 }

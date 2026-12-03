@@ -303,7 +303,7 @@ impl TableFormatter {
         let headers: Vec<String> = self
             .columns
             .iter()
-            .map(|column| column.header_label())
+            .map(|column| column.header_label().to_string())
             .collect();
         let mut widths: Vec<usize> = headers
             .iter()

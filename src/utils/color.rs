@@ -47,10 +47,6 @@ pub fn directory_color() -> Color {
     PALETTE.directory
 }
 
-fn format_with_color(text: String, color: Color) -> String {
-    text.color(color).to_string()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
     Directory,
@@ -60,12 +56,12 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    pub fn of_entry(path: &Path, metadata: &EntryMetadata) -> Self {
+    pub fn of_entry(metadata: &EntryMetadata) -> Self {
         if metadata.is_symlink {
             FileKind::Symlink
         } else if metadata.is_dir {
             FileKind::Directory
-        } else if is_executable_mode(path, metadata.permissions) {
+        } else if is_executable_mode(metadata.permissions) {
             FileKind::Executable
         } else {
             FileKind::File
@@ -170,14 +166,14 @@ fn octal_file_type(mode: u32) -> &'static str {
 fn format_octal_permissions(mode: u32) -> String {
     let kind = octal_file_type(mode);
     let file_type = match kind {
-        "l" | "d" => format_with_color(kind.to_string(), PALETTE.permission_dir),
-        _ => format_with_color(kind.to_string(), PALETTE.permission_none),
+        "l" | "d" => kind.to_string().color(PALETTE.permission_dir).to_string(),
+        _ => kind.to_string().color(PALETTE.permission_none).to_string(),
     };
 
     let perms = mode & 0o777;
-    let user = format_with_color(((perms >> 6) & 0o7).to_string(), PALETTE.permission_read);
-    let group = format_with_color(((perms >> 3) & 0o7).to_string(), PALETTE.permission_write);
-    let other = format_with_color((perms & 0o7).to_string(), PALETTE.permission_exec);
+    let user = ((perms >> 6) & 0o7).to_string().color(PALETTE.permission_read).to_string();
+    let group = ((perms >> 3) & 0o7).to_string().color(PALETTE.permission_write).to_string();
+    let other = (perms & 0o7).to_string().color(PALETTE.permission_exec).to_string();
 
     format!("{}{}{}{}", file_type, user, group, other)
 }
@@ -187,11 +183,7 @@ fn format_permissions_no_color(mode: u32) -> String {
 }
 
 pub fn colorize_date(date: &std::time::SystemTime) -> ColoredString {
-    colorize_date_with_format(date, "%b %d %H:%M")
-}
-
-pub fn colorize_date_with_format(date: &std::time::SystemTime, format: &str) -> ColoredString {
-    colorize_date_text(format_date(date, format))
+    colorize_date_text(format_date(date, "%b %d %H:%M"))
 }
 
 fn format_date(date: &std::time::SystemTime, format: &str) -> String {
@@ -239,7 +231,7 @@ pub fn colorize_date_text(formatted: String) -> ColoredString {
     }
 }
 
-fn is_executable_mode(_path: &Path, mode: u32) -> bool {
+fn is_executable_mode(mode: u32) -> bool {
     mode & 0o111 != 0
 }
 
