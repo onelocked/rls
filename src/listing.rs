@@ -5,7 +5,7 @@ use crate::lister;
 use crate::sorter::{SortOptions, sort_entries};
 use crate::utils::fs_metadata;
 use std::fs::DirEntry;
-use std::io::Result;
+use std::io::{Result, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -36,9 +36,10 @@ pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
         columns.extend([ColumnKey::User, ColumnKey::Group]);
     }
     let formatter = TableFormatter::new(args.show_icons, columns);
-    let output = formatter.format(&entries);
+    let mut output = formatter.format(&entries);
     if !output.is_empty() {
-        println!("{}", output);
+        output.push('\n');
+        std::io::stdout().lock().write_all(output.as_bytes())?;
     }
 
     Ok(())
