@@ -42,10 +42,15 @@ fn run() -> Result<bool> {
     let (config, config_error) = config::Config::load();
     let args = Args::parse(&config);
 
-    theme::set_no_color(
-        args.no_color || config.theme == "none" || !std::io::stdout().is_terminal(),
-    );
-    utils::color::set_theme(config.get_theme());
+    let no_color =
+        args.no_color || config.theme == "none" || !std::io::stdout().is_terminal();
+    theme::set_no_color(no_color);
+    if no_color {
+        // Keep `colored` from emitting escapes for borders/headers on a TTY.
+        colored::control::set_override(false);
+    } else {
+        utils::color::set_theme(config.get_theme());
+    }
     restore_default_sigpipe();
 
     if let Some(error) = config_error {
@@ -57,8 +62,7 @@ fn run() -> Result<bool> {
     let mut printed_any = false;
 
     for directory in &args.directories {
-        let is_dir = std::path::Path::new(directory).is_dir();
-        if multiple && is_dir {
+        if multiple && std::path::Path::new(directory).is_dir() {
             use std::io::Write;
             let mut stdout = std::io::stdout().lock();
             if printed_any {
