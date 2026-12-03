@@ -42,8 +42,8 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
         keyed.sort_unstable_by(|(ka, a), (kb, b)| {
             let na = a.name.to_string_lossy();
             let nb = b.name.to_string_lossy();
-            let ka = ka.as_deref().unwrap_or(na.as_deref());
-            let kb = kb.as_deref().unwrap_or(nb.as_deref());
+            let ka = ka.as_deref().unwrap_or(na.as_ref());
+            let kb = kb.as_deref().unwrap_or(nb.as_ref());
             group_cmp(a, b, options.dirs_first)
                 .then_with(|| {
                     if options.natural {
