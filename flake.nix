@@ -15,7 +15,7 @@
     {
       packages = forEachPkgs (
         pkgs: system: {
-          rls = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
+          rls = pkgs.pkgsStatic.rustPlatform.buildRustPackage (finalAttrs: {
             pname = "rls";
             version = "1.0";
 
