@@ -179,12 +179,13 @@ mod tests {
         assert_eq!(names, ["visible"]);
 
         args.show_hidden = true;
-        let names: Vec<String> = collect_entries(&args.directories[0], &args)
+        let mut names: Vec<String> = collect_entries(&args.directories[0], &args)
             .unwrap()
             .into_iter()
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(names, ["visible", ".hidden"]);
+        names.sort();
+        assert_eq!(names, [".hidden", "visible"]);
 
         fs::remove_dir_all(&dir).unwrap();
     }
