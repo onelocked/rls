@@ -320,9 +320,7 @@ pub fn load_theme(name: &str) -> Option<Theme> {
         return Some(Theme::default());
     }
 
-    let theme_file = crate::utils::paths::home_dir()?
-        .join(".config")
-        .join("rls")
+    let theme_file = crate::config::config_dir()
         .join("themes")
         .join(format!("{}.toml", name));
 
