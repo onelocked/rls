@@ -8,20 +8,24 @@
       inherit (inputs.nixpkgs) lib;
       forEachPkgs =
         f:
-        lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: f inputs.nixpkgs.legacyPackages.${system});
+        lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
+          system: f inputs.nixpkgs.legacyPackages.${system} system
+        );
     in
     {
-      packages = forEachPkgs (pkgs: {
-        default = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
-          pname = "rls";
-          version = "1.0";
+      packages = forEachPkgs (
+        pkgs: system: {
+          rls = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
+            pname = "rls";
+            version = "1.0";
 
-          src = ./.;
-          cargoLock.lockFile = finalAttrs.src + "/Cargo.lock";
-
-          doInstallCheck = false;
-          doCheck = false;
-        });
-      });
+            src = ./.;
+            cargoLock.lockFile = finalAttrs.src + "/Cargo.lock";
+          });
+          default = inputs.self.packages.${system}.rls.overrideAttrs {
+            doCheck = false;
+          };
+        }
+      );
     };
 }
