@@ -7,6 +7,7 @@ pub struct Args {
     pub show_icons: bool,
     pub no_color: bool,
     pub no_dotfiles: bool,
+    pub show_user_group: bool,
     pub sort_dirs_first: bool,
     pub sort_case_sensitive: bool,
     pub sort_natural: bool,
@@ -34,6 +35,7 @@ const HELP: &str = concat!(
     "      --icons                    Show icons\n",
     "      --no-icons                 Hide icons\n",
     "      --no-dotfiles              Hide dotfiles\n",
+    "      --user-group               Show user and group columns\n",
     "      --sort-dirs-first          List directories before files\n",
     "      --no-sort-dirs-first       Do not group directories first\n",
     "      --sort-case-sensitive      Sort names case-sensitively\n",
@@ -101,6 +103,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
     let mut no_color = false;
     let mut icons: Option<bool> = None;
     let mut no_dotfiles_flag = false;
+    let mut show_user_group = false;
     let mut sort_dirs_first: Option<bool> = None;
     let mut sort_case_sensitive: Option<bool> = None;
     let mut sort_natural: Option<bool> = None;
@@ -123,6 +126,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
                 "icons" => icons = Some(true),
                 "no-icons" => icons = Some(false),
                 "no-dotfiles" => no_dotfiles_flag = true,
+                "user-group" => show_user_group = true,
                 "sort-dirs-first" => sort_dirs_first = Some(true),
                 "no-sort-dirs-first" => sort_dirs_first = Some(false),
                 "sort-case-sensitive" => sort_case_sensitive = Some(true),
@@ -155,6 +159,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
         show_icons: icons.unwrap_or(config.show_icons && std::io::stdout().is_terminal()),
         no_color,
         no_dotfiles: (no_dotfiles_flag || config.filter.no_dotfiles) && !all && !almost_all,
+        show_user_group,
         sort_dirs_first: sort_dirs_first.unwrap_or(config.sort.dirs_first),
         sort_case_sensitive: sort_case_sensitive.unwrap_or(config.sort.case_sensitive),
         sort_natural: sort_natural.unwrap_or(config.sort.natural),
@@ -191,6 +196,13 @@ mod tests {
         assert!(run(&["--no-icons", "--icons"], &config).show_icons);
         assert!(run(&["--no-sort-natural", "--sort-natural"], &config).sort_natural);
         assert!(!run(&["--sort-natural", "--no-sort-natural"], &config).sort_natural);
+    }
+
+    #[test]
+    fn user_group_flag_is_opt_in() {
+        let config = Config::default();
+        assert!(!run(&[], &config).show_user_group);
+        assert!(run(&["--user-group"], &config).show_user_group);
     }
 
     #[test]

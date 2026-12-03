@@ -2,7 +2,10 @@ use crate::args::Args;
 use crate::config::Config;
 use crate::entry::{Entry, EntryMetadata};
 use crate::error::Result;
-use crate::formatter::{column_config::parse_columns, TableFormatter};
+use crate::formatter::{
+    column_config::{parse_columns, ColumnKey},
+    TableFormatter,
+};
 use crate::lister;
 use crate::sorter::{sort_entries, SortOptions};
 use crate::utils::fs_metadata;
@@ -24,10 +27,18 @@ pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<(
         },
     );
 
+    let mut columns = parse_columns(&config.formatters.table.columns);
+    if args.show_user_group {
+        for column in [ColumnKey::User, ColumnKey::Group] {
+            if !columns.contains(&column) {
+                columns.push(column);
+            }
+        }
+    }
     let formatter = TableFormatter::new(
         args.show_icons,
         config.permission_format.clone(),
-        parse_columns(&config.formatters.table.columns),
+        columns,
     );
     let output = formatter.format(&entries);
     if !output.is_empty() {
@@ -128,6 +139,7 @@ mod tests {
             show_icons: false,
             no_color: true,
             no_dotfiles: false,
+            show_user_group: false,
             sort_dirs_first: false,
             sort_case_sensitive: true,
             sort_natural: true,
