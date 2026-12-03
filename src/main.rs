@@ -28,8 +28,6 @@ fn restore_default_sigpipe() {
 }
 
 fn run() -> std::io::Result<bool> {
-    args::handle_early_flags();
-
     let args = Args::parse();
 
     let no_color = args.no_color || !utils::tty::stdout_is_terminal();

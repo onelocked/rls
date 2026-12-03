@@ -48,23 +48,6 @@ fn print_version() {
     println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 }
 
-pub fn handle_early_flags() {
-    for arg in std::env::args_os().skip(1) {
-        match arg.to_str() {
-            Some("--") => break,
-            Some("-h" | "--help") => {
-                print_help();
-                std::process::exit(0);
-            }
-            Some("-V" | "--version") => {
-                print_version();
-                std::process::exit(0);
-            }
-            _ => {}
-        }
-    }
-}
-
 impl Args {
     pub fn parse() -> Self {
         match parse_from(std::env::args_os().skip(1)) {
