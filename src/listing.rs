@@ -13,11 +13,13 @@ use std::path::Path;
 const PARALLEL_THRESHOLD: usize = 256;
 const MAX_THREADS: usize = 8;
 
-const DEFAULT_COLUMNS: [ColumnKey; 4] = [
+const DEFAULT_COLUMNS: [ColumnKey; 6] = [
     ColumnKey::Name,
     ColumnKey::Modified,
     ColumnKey::Size,
     ColumnKey::Permissions,
+    ColumnKey::User,
+    ColumnKey::Group,
 ];
 
 pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
@@ -32,20 +34,13 @@ pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
         },
     );
 
-    let columns = [
-        DEFAULT_COLUMNS[0].clone(),
-        DEFAULT_COLUMNS[1].clone(),
-        DEFAULT_COLUMNS[2].clone(),
-        DEFAULT_COLUMNS[3].clone(),
-        ColumnKey::User,
-        ColumnKey::Group,
-    ];
-    let mut column_count = DEFAULT_COLUMNS.len();
-    if args.show_hidden {
-        column_count += 2;
-    }
-    let formatter = TableFormatter::new(args.show_icons, columns, column_count);
-    let output = formatter.format(&entries);
+    let column_count = if args.show_hidden {
+        DEFAULT_COLUMNS.len()
+    } else {
+        4
+    };
+    let formatter = TableFormatter::new(args.show_icons, DEFAULT_COLUMNS, column_count);
+    let mut output = formatter.format(&entries);
     if !output.is_empty() {
         output.push('\n');
         std::io::stdout().lock().write_all(output.as_bytes())?;

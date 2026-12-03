@@ -4,7 +4,7 @@ use crate::entry::{Entry, EntryMetadata};
 use crate::utils::color::{self, *};
 use colored::*;
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell as MinuteCell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
@@ -22,8 +22,7 @@ struct Cell {
 
 pub struct TableFormatter {
     show_icons: bool,
-    columns: Vec<ColumnKey>,
-    last_minute: Cell<u64>,
+    last_minute: MinuteCell<u64>,
     last_text: RefCell<Option<String>>,
     columns: [ColumnKey; 6],
     column_count: usize,
@@ -34,7 +33,7 @@ impl TableFormatter {
         Self {
             show_icons,
             columns,
-            last_minute: Cell::new(u64::MAX),
+            last_minute: MinuteCell::new(u64::MAX),
             last_text: RefCell::new(None),
             column_count,
         }
@@ -475,7 +474,7 @@ mod tests {
 
     #[test]
     fn format_timestamp_reuses_same_minute() {
-        let formatter = TableFormatter::new(false, Vec::new());
+        let formatter = TableFormatter::new(false, [super::column_config::ColumnKey::Name; 6], 0);
         let first = formatter.format_timestamp(1_700_000_000);
         assert_eq!(first, formatter.format_timestamp(1_700_000_000));
         assert_eq!(first, formatter.format_timestamp(1_700_000_030));
