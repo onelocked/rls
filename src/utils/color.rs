@@ -149,78 +149,40 @@ pub fn colorize_user(user: &str) -> ColoredString {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum PermFormat {
-    Symbolic,
-    Octal,
-    Binary,
-    Verbose,
-    Compact,
-}
-
-impl PermFormat {
-    fn from_option(format: Option<&str>) -> Self {
-        match format.unwrap_or("symbolic") {
-            "octal" => Self::Octal,
-            "binary" => Self::Binary,
-            "verbose" => Self::Verbose,
-            "compact" => Self::Compact,
-            _ => Self::Symbolic,
-        }
-    }
-}
-
-static PERMISSION_CACHE: LazyLock<Mutex<HashMap<(u32, PermFormat), String>>> =
+static PERMISSION_CACHE: LazyLock<Mutex<HashMap<u32, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub fn colorize_permissions(mode: u32, format: Option<&str>) -> String {
+pub fn colorize_permissions(mode: u32) -> String {
     if is_no_color() {
-        return format_permissions_no_color(mode, format);
+        return format_permissions_no_color(mode);
     }
 
-    let format = PermFormat::from_option(format);
     let Ok(mut cache) = PERMISSION_CACHE.lock() else {
-        return render_permissions(mode, format);
+        return format_octal_permissions(mode);
     };
-    if let Some(cached) = cache.get(&(mode, format)) {
+    if let Some(cached) = cache.get(&mode) {
         return cached.clone();
     }
-    let rendered = render_permissions(mode, format);
-    cache.insert((mode, format), rendered.clone());
+    let rendered = format_octal_permissions(mode);
+    cache.insert(mode, rendered.clone());
     rendered
 }
 
-fn render_permissions(mode: u32, format: PermFormat) -> String {
-    match format {
-        PermFormat::Symbolic => format_symbolic_permissions(mode),
-        PermFormat::Octal => format_octal_permissions(mode),
-        PermFormat::Binary => format_binary_permissions(mode),
-        PermFormat::Verbose => format_verbose_permissions(mode),
-        PermFormat::Compact => format_compact_permissions(mode),
+fn octal_file_type(mode: u32) -> &'static str {
+    if mode & 0o170000 == 0o120000 {
+        "l"
+    } else if mode & 0o170000 == 0o040000 {
+        "d"
+    } else {
+        "-"
     }
 }
 
-fn format_symbolic_permissions(mode: u32) -> String {
-    let file_type = if mode & 0o170000 == 0o120000 {
-        "l".color(RESOLVED.permission_dir)
-    } else if mode & 0o170000 == 0o040000 {
-        "d".color(RESOLVED.permission_dir)
-    } else {
-        "-".color(RESOLVED.permission_none)
-    };
-    let user = triplet(mode, 6);
-    let group = triplet(mode, 3);
-    let other = triplet(mode, 0);
-    format!("{}{}{}{}", file_type, user, group, other)
-}
-
 fn format_octal_permissions(mode: u32) -> String {
-    let file_type = if mode & 0o170000 == 0o120000 {
-        "l".color(RESOLVED.permission_dir)
-    } else if mode & 0o170000 == 0o040000 {
-        "d".color(RESOLVED.permission_dir)
-    } else {
-        "-".color(RESOLVED.permission_none)
+    let kind = octal_file_type(mode);
+    let file_type = match kind {
+        "l" | "d" => kind.color(RESOLVED.permission_dir),
+        _ => kind.color(RESOLVED.permission_none),
     };
 
     let perms = mode & 0o777;
@@ -235,247 +197,10 @@ fn format_octal_permissions(mode: u32) -> String {
     format!("{}{}{}{}", file_type, user, group, other)
 }
 
-fn format_binary_permissions(mode: u32) -> String {
-    let file_type = if mode & 0o170000 == 0o120000 {
-        "l".color(RESOLVED.permission_dir)
-    } else if mode & 0o170000 == 0o040000 {
-        "d".color(RESOLVED.permission_dir)
-    } else {
-        "-".color(RESOLVED.permission_none)
-    };
-
-    let perms = mode & 0o777;
-    let binary = format!("{:09b}", perms);
-
-    let mut colored_binary = Vec::new();
-
-    for c in binary[0..3].chars() {
-        colored_binary.push(if c == '1' {
-            "1".color(RESOLVED.permission_read).to_string()
-        } else {
-            "0".color(RESOLVED.permission_none).to_string()
-        });
-    }
-
-    for c in binary[3..6].chars() {
-        colored_binary.push(if c == '1' {
-            "1".color(RESOLVED.permission_write).to_string()
-        } else {
-            "0".color(RESOLVED.permission_none).to_string()
-        });
-    }
-
-    for c in binary[6..9].chars() {
-        colored_binary.push(if c == '1' {
-            "1".color(RESOLVED.permission_exec).to_string()
-        } else {
-            "0".color(RESOLVED.permission_none).to_string()
-        });
-    }
-
-    format!("{}{}", file_type, colored_binary.join(""))
+fn format_permissions_no_color(mode: u32) -> String {
+    format!("{}{:03o}", octal_file_type(mode), mode & 0o777)
 }
 
-fn format_verbose_permissions(mode: u32) -> String {
-    let file_type = if mode & 0o170000 == 0o120000 {
-        "type:link".color(RESOLVED.permission_dir)
-    } else if mode & 0o170000 == 0o040000 {
-        "type:dir ".color(RESOLVED.permission_dir)
-    } else {
-        "type:file".color(RESOLVED.permission_none)
-    };
-
-    let user = format!(
-        "owner:{}{}{}",
-        if mode & 0o400 != 0 { "r" } else { "-" },
-        if mode & 0o200 != 0 { "w" } else { "-" },
-        if mode & 0o100 != 0 { "x" } else { "-" }
-    )
-    .color(RESOLVED.permission_read);
-
-    let group = format!(
-        "group:{}{}{}",
-        if mode & 0o40 != 0 { "r" } else { "-" },
-        if mode & 0o20 != 0 { "w" } else { "-" },
-        if mode & 0o10 != 0 { "x" } else { "-" }
-    )
-    .color(RESOLVED.permission_write);
-
-    let other = format!(
-        "others:{}{}{}",
-        if mode & 0o4 != 0 { "r" } else { "-" },
-        if mode & 0o2 != 0 { "w" } else { "-" },
-        if mode & 0o1 != 0 { "x" } else { "-" }
-    )
-    .color(RESOLVED.permission_exec);
-
-    format!("{} {} {} {}", file_type, user, group, other)
-}
-
-fn format_compact_permissions(mode: u32) -> String {
-    let perms = mode & 0o777;
-    format!("{:03o}", perms)
-        .color(RESOLVED.permission_read)
-        .to_string()
-}
-
-fn format_permissions_no_color(mode: u32, format: Option<&str>) -> String {
-    match format.unwrap_or("symbolic") {
-        "octal" => {
-            let file_type = if mode & 0o170000 == 0o120000 {
-                "l"
-            } else if mode & 0o170000 == 0o040000 {
-                "d"
-            } else {
-                "-"
-            };
-            let perms = mode & 0o777;
-            format!("{}{:03o}", file_type, perms)
-        }
-        "binary" => {
-            let file_type = if mode & 0o170000 == 0o120000 {
-                "l"
-            } else if mode & 0o170000 == 0o040000 {
-                "d"
-            } else {
-                "-"
-            };
-            let perms = mode & 0o777;
-            format!("{}{:09b}", file_type, perms)
-        }
-        "extended" => {
-            let file_type = if mode & 0o170000 == 0o120000 {
-                "l"
-            } else if mode & 0o170000 == 0o040000 {
-                "d"
-            } else {
-                "-"
-            };
-            let user_x = if mode & 0o100 != 0 {
-                if mode & 0o4000 != 0 { "s" } else { "x" }
-            } else {
-                if mode & 0o4000 != 0 { "S" } else { "-" }
-            };
-            let group_x = if mode & 0o10 != 0 {
-                if mode & 0o2000 != 0 { "s" } else { "x" }
-            } else {
-                if mode & 0o2000 != 0 { "S" } else { "-" }
-            };
-            let other_x = if mode & 0o1 != 0 {
-                if mode & 0o1000 != 0 { "t" } else { "x" }
-            } else {
-                if mode & 0o1000 != 0 { "T" } else { "-" }
-            };
-            format!(
-                "{}{}{}{}{}{}{}{}{}{}",
-                file_type,
-                if mode & 0o400 != 0 { "r" } else { "-" },
-                if mode & 0o200 != 0 { "w" } else { "-" },
-                user_x,
-                if mode & 0o40 != 0 { "r" } else { "-" },
-                if mode & 0o20 != 0 { "w" } else { "-" },
-                group_x,
-                if mode & 0o4 != 0 { "r" } else { "-" },
-                if mode & 0o2 != 0 { "w" } else { "-" },
-                other_x
-            )
-        }
-        "verbose" => {
-            let file_type = if mode & 0o170000 == 0o120000 {
-                "type:link"
-            } else if mode & 0o170000 == 0o040000 {
-                "type:dir"
-            } else {
-                "type:file"
-            };
-            format!(
-                "{} owner:{}{}{} group:{}{}{} others:{}{}{}",
-                file_type,
-                if mode & 0o400 != 0 { "r" } else { "-" },
-                if mode & 0o200 != 0 { "w" } else { "-" },
-                if mode & 0o100 != 0 { "x" } else { "-" },
-                if mode & 0o40 != 0 { "r" } else { "-" },
-                if mode & 0o20 != 0 { "w" } else { "-" },
-                if mode & 0o10 != 0 { "x" } else { "-" },
-                if mode & 0o4 != 0 { "r" } else { "-" },
-                if mode & 0o2 != 0 { "w" } else { "-" },
-                if mode & 0o1 != 0 { "x" } else { "-" }
-            )
-        }
-        "compact" => {
-            let perms = mode & 0o777;
-            format!("{:03o}", perms)
-        }
-        "descriptive" => {
-            let file_type = if mode & 0o170000 == 0o120000 {
-                "symbolic link"
-            } else if mode & 0o170000 == 0o040000 {
-                "directory"
-            } else {
-                "regular file"
-            };
-            format!(
-                "{}\n{}\n{}\n{}",
-                file_type,
-                if mode & 0o400 != 0 {
-                    "read"
-                } else {
-                    "not read"
-                },
-                if mode & 0o200 != 0 { " & write" } else { "" },
-                if mode & 0o100 != 0 { " & execute" } else { "" }
-            )
-        }
-        _ => {
-            let file_type = if mode & 0o170000 == 0o120000 {
-                'l'
-            } else if mode & 0o170000 == 0o040000 {
-                'd'
-            } else {
-                '-'
-            };
-            let mut out = String::with_capacity(10);
-            out.push(file_type);
-            push_triplet_no_color(&mut out, mode, 6);
-            push_triplet_no_color(&mut out, mode, 3);
-            push_triplet_no_color(&mut out, mode, 0);
-            out
-        }
-    }
-}
-
-fn triplet(mode: u32, shift: u32) -> String {
-    let r = if mode >> (shift + 2) & 1u32 != 0 {
-        "r".color(RESOLVED.permission_read).to_string()
-    } else {
-        "-".color(RESOLVED.permission_none).to_string()
-    };
-    let w = if mode >> (shift + 1) & 1u32 != 0 {
-        "w".color(RESOLVED.permission_write).to_string()
-    } else {
-        "-".color(RESOLVED.permission_none).to_string()
-    };
-    let x = if mode >> shift & 1u32 != 0 {
-        "x".color(RESOLVED.permission_exec).to_string()
-    } else {
-        "-".color(RESOLVED.permission_none).to_string()
-    };
-    format!("{}{}{}", r, w, x)
-}
-
-fn push_triplet_no_color(out: &mut String, mode: u32, shift: u32) {
-    out.push(if mode >> (shift + 2) & 1u32 != 0 {
-        'r'
-    } else {
-        '-'
-    });
-    out.push(if mode >> (shift + 1) & 1u32 != 0 {
-        'w'
-    } else {
-        '-'
-    });
-    out.push(if mode >> shift & 1u32 != 0 { 'x' } else { '-' });
-}
 
 pub fn colorize_date(date: &std::time::SystemTime) -> ColoredString {
     colorize_date_with_format(date, "%b %d %H:%M")
@@ -539,32 +264,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_color_symbolic_permissions_for_directory_are_not_duplicated() {
-        assert_eq!(
-            format_permissions_no_color(0o040755, Some("symbolic")),
-            "drwxr-xr-x"
-        );
-    }
-
-    #[test]
-    fn no_color_symbolic_permissions_for_regular_file_are_not_duplicated() {
-        assert_eq!(
-            format_permissions_no_color(0o100644, Some("symbolic")),
-            "-rw-r--r--"
-        );
-    }
-
-    #[test]
-    fn no_color_non_symbolic_permission_formats_are_unchanged() {
-        assert_eq!(format_permissions_no_color(0o100644, Some("octal")), "-644");
-        assert_eq!(
-            format_permissions_no_color(0o100644, Some("binary")),
-            "-110100100"
-        );
-        assert_eq!(
-            format_permissions_no_color(0o100644, Some("compact")),
-            "644"
-        );
+    fn no_color_octal_permissions_include_file_type() {
+        assert_eq!(format_permissions_no_color(0o040755), "d755");
+        assert_eq!(format_permissions_no_color(0o100644), "-644");
+        assert_eq!(format_permissions_no_color(0o120777), "l777");
     }
 
     #[test]

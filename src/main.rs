@@ -1,7 +1,5 @@
 mod args;
-mod config;
 mod entry;
-mod error;
 mod formatter;
 mod lister;
 mod listing;
@@ -10,14 +8,13 @@ mod theme;
 mod utils;
 
 use args::Args;
-use error::{Result, RlsError};
 use std::io::IsTerminal;
 
 fn main() {
     match run() {
         Ok(true) => {}
         Ok(false) => std::process::exit(1),
-        Err(RlsError::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
         Err(error) => {
             eprintln!("rls: {}", error);
             std::process::exit(1);
@@ -32,24 +29,19 @@ fn restore_default_sigpipe() {
     }
 }
 
-fn run() -> Result<bool> {
+fn run() -> std::io::Result<bool> {
     args::handle_early_flags();
 
-    let (config, config_error) = config::Config::load();
-    let args = Args::parse(&config);
+    let args = Args::parse();
 
-    let no_color = args.no_color || config.theme == "none" || !std::io::stdout().is_terminal();
+    let no_color = args.no_color || !std::io::stdout().is_terminal();
     theme::set_no_color(no_color);
     if no_color {
         colored::control::set_override(false);
     } else {
-        utils::color::set_theme(config.get_theme());
+        utils::color::set_theme(theme::load_theme().unwrap_or_default());
     }
     restore_default_sigpipe();
-
-    if let Some(error) = config_error {
-        eprintln!("Warning: {}", error);
-    }
 
     let multiple = args.directories.len() > 1;
     let mut all_ok = true;
@@ -65,10 +57,10 @@ fn run() -> Result<bool> {
             writeln!(stdout, "{}:", directory)?;
         }
 
-        match listing::list_directory(directory, &args, &config) {
+        match listing::list_directory(directory, &args) {
             Ok(()) => printed_any = true,
-            Err(RlsError::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-                return Err(RlsError::Io(error));
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                return Err(error);
             }
             Err(error) => {
                 eprintln!("rls: {}: {}", directory, error);

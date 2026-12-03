@@ -23,27 +23,12 @@ struct Cell {
 
 pub struct TableFormatter {
     show_icons: bool,
-    permission_format: String,
     columns: Vec<ColumnKey>,
 }
 
 impl TableFormatter {
-    pub fn new(show_icons: bool, permission_format: String, columns: Vec<ColumnKey>) -> Self {
-        let columns = if columns.is_empty() {
-            vec![
-                ColumnKey::Permissions,
-                ColumnKey::Size,
-                ColumnKey::Modified,
-                ColumnKey::Name,
-            ]
-        } else {
-            columns
-        };
-        Self {
-            show_icons,
-            permission_format,
-            columns,
-        }
+    pub fn new(show_icons: bool, columns: Vec<ColumnKey>) -> Self {
+        Self { show_icons, columns }
     }
 
     const PADDING: usize = 1;
@@ -270,9 +255,7 @@ impl TableFormatter {
 
     fn render_column(&self, entry: &Entry, metadata: &EntryMetadata, column: &ColumnKey) -> String {
         match column {
-            ColumnKey::Permissions => {
-                colorize_permissions(metadata.permissions, Some(&self.permission_format))
-            }
+            ColumnKey::Permissions => colorize_permissions(metadata.permissions),
             ColumnKey::Size => {
                 if theme::is_no_color() {
                     color::size_text(metadata.size)

@@ -315,14 +315,18 @@ pub fn str_to_color(color_str: &str) -> Color {
     }
 }
 
-pub fn load_theme(name: &str) -> Option<Theme> {
-    if name == "none" {
-        return Some(Theme::default());
+fn config_dir() -> std::path::PathBuf {
+    match std::env::var_os("RLS_CONFIG_DIR").filter(|path| !path.is_empty()) {
+        Some(path) => std::path::PathBuf::from(path),
+        None => crate::utils::paths::home_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".config")
+            .join("rls"),
     }
+}
 
-    let theme_file = crate::config::config_dir()
-        .join("themes")
-        .join(format!("{}.toml", name));
+pub fn load_theme() -> Option<Theme> {
+    let theme_file = config_dir().join("themes").join("dark.toml");
 
     fs::read_to_string(&theme_file)
         .ok()

@@ -1,22 +1,25 @@
 use crate::args::Args;
-use crate::config::Config;
 use crate::entry::{Entry, EntryMetadata};
-use crate::error::Result;
-use crate::formatter::{
-    TableFormatter,
-    column_config::{ColumnKey, parse_columns},
-};
+use crate::formatter::{TableFormatter, column_config::ColumnKey};
 use crate::lister;
 use crate::sorter::{SortOptions, sort_entries};
 use crate::utils::fs_metadata;
 use std::fs::DirEntry;
+use std::io::Result;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 const PARALLEL_THRESHOLD: usize = 256;
 const MAX_THREADS: usize = 8;
 
-pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<()> {
+const DEFAULT_COLUMNS: [ColumnKey; 4] = [
+    ColumnKey::Name,
+    ColumnKey::Modified,
+    ColumnKey::Size,
+    ColumnKey::Permissions,
+];
+
+pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
     let mut entries = collect_entries(directory, args)?;
 
     sort_entries(
@@ -28,15 +31,11 @@ pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<(
         },
     );
 
-    let mut columns = parse_columns(&config.formatters.table.columns);
-    if args.show_user_group {
-        for column in [ColumnKey::User, ColumnKey::Group] {
-            if !columns.contains(&column) {
-                columns.push(column);
-            }
-        }
+    let mut columns = DEFAULT_COLUMNS.to_vec();
+    if args.show_hidden {
+        columns.extend([ColumnKey::User, ColumnKey::Group]);
     }
-    let formatter = TableFormatter::new(args.show_icons, config.permission_format.clone(), columns);
+    let formatter = TableFormatter::new(args.show_icons, columns);
     let output = formatter.format(&entries);
     if !output.is_empty() {
         println!("{}", output);
@@ -163,7 +162,6 @@ mod tests {
             show_icons: false,
             no_color: true,
             show_hidden: false,
-            show_user_group: false,
             sort_dirs_first: false,
             sort_case_sensitive: true,
             sort_natural: true,
