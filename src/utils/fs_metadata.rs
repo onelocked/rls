@@ -11,6 +11,7 @@ pub fn from_metadata(metadata: &Metadata) -> EntryMetadata {
         permissions: permission_mode(metadata),
         uid: metadata_uid(metadata),
         gid: metadata_gid(metadata),
+        link_target: None,
     }
 }
 

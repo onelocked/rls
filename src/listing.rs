@@ -65,10 +65,11 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| directory.to_string());
-        return Ok(vec![Entry {
-            name,
-            metadata: fs_metadata::from_metadata(&metadata),
-        }]);
+        let mut metadata = fs_metadata::from_metadata(&metadata);
+        if args.show_hidden && metadata.is_symlink {
+            metadata.link_target = read_link_target(path);
+        }
+        return Ok(vec![Entry { name, metadata }]);
     }
 
     let entries = lister::read_dir(directory)?;
@@ -79,9 +80,9 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         .collect();
 
     let metadata = if candidates.len() < PARALLEL_THRESHOLD {
-        sequential_metadata(&candidates)
+        sequential_metadata(&candidates, args.show_hidden)
     } else {
-        parallel_metadata(&candidates)
+        parallel_metadata(&candidates, args.show_hidden)
     };
 
     Ok(candidates
@@ -107,27 +108,27 @@ fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(String, DirEntry)> {
     Some((name, entry))
 }
 
-fn sequential_metadata(candidates: &[(String, DirEntry)]) -> Vec<Option<EntryMetadata>> {
+fn sequential_metadata(
+    candidates: &[(String, DirEntry)],
+    show_link_target: bool,
+) -> Vec<Option<EntryMetadata>> {
     candidates
         .iter()
-        .map(|(_, entry)| {
-            // Removed between reading the directory and inspecting it.
-            entry
-                .metadata()
-                .ok()
-                .map(|metadata| fs_metadata::from_metadata(&metadata))
-        })
+        .map(|(_, entry)| entry_metadata(entry, show_link_target))
         .collect()
 }
 
-fn parallel_metadata(candidates: &[(String, DirEntry)]) -> Vec<Option<EntryMetadata>> {
+fn parallel_metadata(
+    candidates: &[(String, DirEntry)],
+    show_link_target: bool,
+) -> Vec<Option<EntryMetadata>> {
     let threads = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
         .min(MAX_THREADS);
     // A scoped thread on a single CPU only adds clone/join overhead.
     if threads == 1 {
-        return sequential_metadata(candidates);
+        return sequential_metadata(candidates, show_link_target);
     }
     let chunk = candidates.len().div_ceil(threads);
     let mut metadata: Vec<Option<EntryMetadata>> = vec![None; candidates.len()];
@@ -136,17 +137,32 @@ fn parallel_metadata(candidates: &[(String, DirEntry)]) -> Vec<Option<EntryMetad
         for (slots, chunk) in metadata.chunks_mut(chunk).zip(candidates.chunks(chunk)) {
             scope.spawn(move || {
                 for (slot, (_, entry)) in slots.iter_mut().zip(chunk) {
-                    // Removed between reading the directory and inspecting it.
-                    *slot = entry
-                        .metadata()
-                        .ok()
-                        .map(|metadata| fs_metadata::from_metadata(&metadata));
+                    *slot = entry_metadata(entry, show_link_target);
                 }
             });
         }
     });
 
     metadata
+}
+
+/// Stats an entry without following symlinks, plus the link target when
+/// requested. The readlink only runs for symlinks, so plain listings pay
+/// no extra syscall or allocation.
+fn entry_metadata(entry: &DirEntry, show_link_target: bool) -> Option<EntryMetadata> {
+    // Removed between reading the directory and inspecting it.
+    let metadata = entry.metadata().ok()?;
+    let mut metadata = fs_metadata::from_metadata(&metadata);
+    if show_link_target && metadata.is_symlink {
+        metadata.link_target = read_link_target(&entry.path());
+    }
+    Some(metadata)
+}
+
+fn read_link_target(path: &Path) -> Option<Box<str>> {
+    std::fs::read_link(path)
+        .ok()
+        .map(|target| target.to_string_lossy().into_owned().into_boxed_str())
 }
 
 #[cfg(test)]

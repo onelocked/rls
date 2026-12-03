@@ -14,4 +14,7 @@ pub struct EntryMetadata {
     pub permissions: u32,
     pub uid: u32,
     pub gid: u32,
+    /// Symbolic-link target as stored on disk. Only filled when symlink
+    /// targets were requested (`--show-hidden`).
+    pub link_target: Option<Box<str>>,
 }

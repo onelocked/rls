@@ -28,7 +28,7 @@ const HELP: &str = concat!(
     "  [DIRECTORY]...  The directories or files to list [default: .]\n",
     "\n",
     "Options:\n",
-    "      --show-hidden              Show dotfiles\n",
+    "      --show-hidden              Show dotfiles and symlink targets\n",
     "      --no-color                 Disable colored output\n",
     "      --icons                    Show icons\n",
     "      --no-icons                 Hide icons\n",
