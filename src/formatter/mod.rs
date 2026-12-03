@@ -12,7 +12,7 @@ pub(crate) fn render_entry_name(entry: &Entry, show_icons: bool) -> String {
     let path = Path::new(&entry.name);
     let kind = FileKind::of_entry(path, &entry.metadata);
     let target = entry.metadata.link_target.as_deref();
-    if crate::theme::is_no_color() {
+    if crate::utils::color::is_no_color() {
         let is_dir = kind == FileKind::Directory;
         let icon = show_icons.then(|| get_icon_as(path, is_dir));
         let mut name = String::with_capacity(

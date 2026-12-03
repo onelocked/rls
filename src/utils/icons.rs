@@ -166,7 +166,7 @@ pub fn format_with_icon_as(path: &Path, kind: FileKind, name: String, show_icons
         return name;
     }
     let icon = get_icon_as(path, kind == FileKind::Directory);
-    format!("{} {}", colorize_icon_as(icon, path, kind), name)
+    format!("{} {}", colorize_icon_as(icon, kind), name)
 }
 
 #[cfg(test)]

@@ -1,23 +1,21 @@
 use crate::entry::EntryMetadata;
-use crate::theme::{Theme, color_value_to_color, get_file_color_as, is_no_color};
 use colored::*;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 
-static CURRENT_THEME: OnceLock<Theme> = OnceLock::new();
+static NO_COLOR: AtomicBool = AtomicBool::new(false);
 
-pub fn set_theme(theme: Theme) {
-    let _ = CURRENT_THEME.set(theme);
+pub fn set_no_color(value: bool) {
+    NO_COLOR.store(value, Ordering::Relaxed);
 }
 
-pub fn get_theme() -> &'static Theme {
-    CURRENT_THEME.get_or_init(Theme::default)
+pub fn is_no_color() -> bool {
+    NO_COLOR.load(Ordering::Relaxed)
 }
 
-#[allow(dead_code)]
-struct ResolvedColors {
-    file: Color,
+struct Palette {
     directory: Color,
     symlink: Color,
     executable: Color,
@@ -32,24 +30,28 @@ struct ResolvedColors {
     permission_none: Color,
 }
 
-static RESOLVED: LazyLock<ResolvedColors> = LazyLock::new(|| {
-    let t = &get_theme().colors;
-    ResolvedColors {
-        file: color_value_to_color(&t.file),
-        directory: color_value_to_color(&t.directory),
-        symlink: color_value_to_color(&t.symlink),
-        executable: color_value_to_color(&t.executable),
-        size: color_value_to_color(&t.size),
-        date: color_value_to_color(&t.date),
-        user: color_value_to_color(&t.user),
-        group: color_value_to_color(&t.group),
-        permission_dir: color_value_to_color(&t.permission_dir),
-        permission_read: color_value_to_color(&t.permission_read),
-        permission_write: color_value_to_color(&t.permission_write),
-        permission_exec: color_value_to_color(&t.permission_exec),
-        permission_none: color_value_to_color(&t.permission_none),
-    }
-});
+const PALETTE: Palette = Palette {
+    directory: Color::Blue,
+    symlink: Color::Cyan,
+    executable: Color::Green,
+    size: Color::Green,
+    date: Color::Blue,
+    user: Color::Cyan,
+    group: Color::BrightBlack,
+    permission_dir: Color::Blue,
+    permission_read: Color::Cyan,
+    permission_write: Color::Yellow,
+    permission_exec: Color::Red,
+    permission_none: Color::BrightBlack,
+};
+
+pub fn directory_color() -> Color {
+    PALETTE.directory
+}
+
+fn format_with_color(text: String, color: Color) -> String {
+    text.color(color).to_string()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
@@ -79,15 +81,15 @@ fn display_name(path: &Path) -> std::borrow::Cow<'_, str> {
         .unwrap_or_else(|| path.to_string_lossy())
 }
 
-fn style_as(text: String, path: &Path, kind: FileKind) -> ColoredString {
+fn style_as(text: String, kind: FileKind) -> ColoredString {
     if is_no_color() {
         return text.normal();
     }
     match kind {
-        FileKind::Directory => text.color(get_file_color_as(path, true)).bold(),
-        FileKind::Symlink => text.color(RESOLVED.symlink).italic().underline(),
-        FileKind::Executable => text.color(RESOLVED.executable).bold(),
-        FileKind::File => text.color(get_file_color_as(path, false)),
+        FileKind::Directory => text.color(PALETTE.directory).bold(),
+        FileKind::Symlink => text.color(PALETTE.symlink).italic().underline(),
+        FileKind::Executable => text.color(PALETTE.executable).bold(),
+        FileKind::File => text.normal(),
     }
 }
 
@@ -98,16 +100,16 @@ pub fn colorize_file_name_as(path: &Path, kind: FileKind) -> ColoredString {
     } else {
         name.into_owned()
     };
-    style_as(text, path, kind)
+    style_as(text, kind)
 }
 
-pub fn colorize_icon_as(icon: &str, path: &Path, kind: FileKind) -> ColoredString {
+pub fn colorize_icon_as(icon: &str, kind: FileKind) -> ColoredString {
     if is_no_color() {
         return icon.normal();
     }
     match kind {
-        FileKind::Symlink => icon.color(RESOLVED.symlink),
-        _ => style_as(icon.to_string(), path, kind).bold(),
+        FileKind::Symlink => icon.color(PALETTE.symlink),
+        _ => style_as(icon.to_string(), kind),
     }
 }
 
@@ -129,7 +131,7 @@ pub fn colorize_size(size: u64) -> ColoredString {
     if is_no_color() {
         formatted.normal()
     } else {
-        formatted.color(RESOLVED.size)
+        formatted.color(PALETTE.size)
     }
 }
 
@@ -137,7 +139,7 @@ pub fn colorize_group(group: &str) -> ColoredString {
     if is_no_color() {
         group.normal()
     } else {
-        group.color(RESOLVED.group)
+        group.color(PALETTE.group)
     }
 }
 
@@ -145,7 +147,7 @@ pub fn colorize_user(user: &str) -> ColoredString {
     if is_no_color() {
         user.normal()
     } else {
-        user.color(RESOLVED.user)
+        user.color(PALETTE.user)
     }
 }
 
@@ -181,18 +183,14 @@ fn octal_file_type(mode: u32) -> &'static str {
 fn format_octal_permissions(mode: u32) -> String {
     let kind = octal_file_type(mode);
     let file_type = match kind {
-        "l" | "d" => kind.color(RESOLVED.permission_dir),
-        _ => kind.color(RESOLVED.permission_none),
+        "l" | "d" => format_with_color(kind.to_string(), PALETTE.permission_dir),
+        _ => format_with_color(kind.to_string(), PALETTE.permission_none),
     };
 
     let perms = mode & 0o777;
-    let user = ((perms >> 6) & 0o7)
-        .to_string()
-        .color(RESOLVED.permission_read);
-    let group = ((perms >> 3) & 0o7)
-        .to_string()
-        .color(RESOLVED.permission_write);
-    let other = (perms & 0o7).to_string().color(RESOLVED.permission_exec);
+    let user = format_with_color(((perms >> 6) & 0o7).to_string(), PALETTE.permission_read);
+    let group = format_with_color(((perms >> 3) & 0o7).to_string(), PALETTE.permission_write);
+    let other = format_with_color((perms & 0o7).to_string(), PALETTE.permission_exec);
 
     format!("{}{}{}{}", file_type, user, group, other)
 }
@@ -200,7 +198,6 @@ fn format_octal_permissions(mode: u32) -> String {
 fn format_permissions_no_color(mode: u32) -> String {
     format!("{}{:03o}", octal_file_type(mode), mode & 0o777)
 }
-
 
 pub fn colorize_date(date: &std::time::SystemTime) -> ColoredString {
     colorize_date_with_format(date, "%b %d %H:%M")
@@ -251,7 +248,7 @@ pub fn colorize_date_text(formatted: String) -> ColoredString {
     if is_no_color() {
         formatted.normal()
     } else {
-        formatted.color(RESOLVED.date)
+        formatted.color(PALETTE.date)
     }
 }
 

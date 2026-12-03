@@ -4,7 +4,6 @@ mod formatter;
 mod lister;
 mod listing;
 mod sorter;
-mod theme;
 mod utils;
 
 use args::Args;
@@ -35,11 +34,9 @@ fn run() -> std::io::Result<bool> {
     let args = Args::parse();
 
     let no_color = args.no_color || !std::io::stdout().is_terminal();
-    theme::set_no_color(no_color);
+    utils::color::set_no_color(no_color);
     if no_color {
         colored::control::set_override(false);
-    } else {
-        utils::color::set_theme(theme::load_theme().unwrap_or_default());
     }
     restore_default_sigpipe();
 

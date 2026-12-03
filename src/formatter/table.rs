@@ -1,7 +1,6 @@
 use super::column_config::ColumnKey;
 use super::render_entry_name;
 use crate::entry::{Entry, EntryMetadata};
-use crate::theme::{self, ColorValue};
 use crate::utils::color::{self, *};
 use colored::*;
 use std::borrow::Cow;
@@ -28,7 +27,10 @@ pub struct TableFormatter {
 
 impl TableFormatter {
     pub fn new(show_icons: bool, columns: Vec<ColumnKey>) -> Self {
-        Self { show_icons, columns }
+        Self {
+            show_icons,
+            columns,
+        }
     }
 
     const PADDING: usize = 1;
@@ -74,11 +76,11 @@ impl TableFormatter {
     }
 
     fn get_border_color() -> Color {
-        theme::color_value_to_color(&ColorValue::Named("bright black".to_string()))
+        Color::BrightBlack
     }
 
     fn get_header_color() -> Color {
-        theme::color_value_to_color(&color::get_theme().colors.directory)
+        color::directory_color()
     }
 
     fn create_separator(widths: &[usize], border_color: &Color) -> String {
@@ -257,7 +259,7 @@ impl TableFormatter {
         match column {
             ColumnKey::Permissions => colorize_permissions(metadata.permissions),
             ColumnKey::Size => {
-                if theme::is_no_color() {
+                if color::is_no_color() {
                     color::size_text(metadata.size)
                 } else {
                     colorize_size(metadata.size).to_string()
@@ -265,14 +267,14 @@ impl TableFormatter {
             }
             ColumnKey::Modified => self.format_timestamp(metadata.modified),
             ColumnKey::User => {
-                if theme::is_no_color() {
+                if color::is_no_color() {
                     lookup_user(metadata.uid).to_string()
                 } else {
                     colorize_user(&lookup_user(metadata.uid)).to_string()
                 }
             }
             ColumnKey::Group => {
-                if theme::is_no_color() {
+                if color::is_no_color() {
                     lookup_group(metadata.gid).to_string()
                 } else {
                     colorize_group(&lookup_group(metadata.gid)).to_string()
@@ -287,7 +289,7 @@ impl TableFormatter {
             return "-".to_string();
         }
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        if theme::is_no_color() {
+        if color::is_no_color() {
             color::date_text(&time)
         } else {
             colorize_date(&time).to_string()
