@@ -37,8 +37,14 @@ impl ColumnKey {
 }
 
 pub fn parse_columns(values: &[String]) -> Vec<ColumnKey> {
-    let mut columns: Vec<ColumnKey> = values.iter().map(|value| ColumnKey::from_config(value)).collect();
-    if !columns.iter().any(|column| matches!(column, ColumnKey::Name)) {
+    let mut columns: Vec<ColumnKey> = values
+        .iter()
+        .map(|value| ColumnKey::from_config(value))
+        .collect();
+    if !columns
+        .iter()
+        .any(|column| matches!(column, ColumnKey::Name))
+    {
         columns.push(ColumnKey::Name);
     }
     columns

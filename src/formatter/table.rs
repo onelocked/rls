@@ -11,8 +11,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-static USER_CACHE: LazyLock<Mutex<HashMap<u32, Arc<str>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static GROUP_CACHE: LazyLock<Mutex<HashMap<u32, Arc<str>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static USER_CACHE: LazyLock<Mutex<HashMap<u32, Arc<str>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static GROUP_CACHE: LazyLock<Mutex<HashMap<u32, Arc<str>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct Cell {
     text: String,
@@ -164,11 +166,7 @@ impl TableFormatter {
         out: &mut String,
     ) {
         out.push_str(colored_pipe);
-        for ((cell, &width), &right) in cells
-            .iter()
-            .zip(widths.iter())
-            .zip(align_right.iter())
-        {
+        for ((cell, &width), &right) in cells.iter().zip(widths.iter()).zip(align_right.iter()) {
             out.push(' ');
             let (text, text_width) = if cell.width > width {
                 let truncated = Self::truncate_cell(&cell.text, width);
@@ -270,12 +268,7 @@ impl TableFormatter {
         (rc == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
     }
 
-    fn render_column(
-        &self,
-        entry: &Entry,
-        metadata: &EntryMetadata,
-        column: &ColumnKey,
-    ) -> String {
+    fn render_column(&self, entry: &Entry, metadata: &EntryMetadata, column: &ColumnKey) -> String {
         match column {
             ColumnKey::Permissions => {
                 colorize_permissions(metadata.permissions, Some(&self.permission_format))
@@ -402,9 +395,8 @@ fn resolve_user(uid: u32) -> Arc<str> {
     loop {
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
         let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = unsafe {
-            libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result)
-        };
+        let rc =
+            unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
         if rc == libc::ERANGE && buf.len() < 1024 * 1024 {
             let len = (buf.len() * 2).min(1024 * 1024);
             buf.resize(len, 0);
@@ -436,9 +428,8 @@ fn resolve_group(gid: u32) -> Arc<str> {
     loop {
         let mut group: libc::group = unsafe { std::mem::zeroed() };
         let mut result: *mut libc::group = std::ptr::null_mut();
-        let rc = unsafe {
-            libc::getgrgid_r(gid, &mut group, buf.as_mut_ptr(), buf.len(), &mut result)
-        };
+        let rc =
+            unsafe { libc::getgrgid_r(gid, &mut group, buf.as_mut_ptr(), buf.len(), &mut result) };
         if rc == libc::ERANGE && buf.len() < 1024 * 1024 {
             let len = (buf.len() * 2).min(1024 * 1024);
             buf.resize(len, 0);
@@ -459,16 +450,16 @@ mod tests {
     #[test]
     fn visible_width_ignores_ansi() {
         assert_eq!(TableFormatter::visible_width("abc"), 3);
-        assert_eq!(
-            TableFormatter::visible_width("\u{1b}[31mabc\u{1b}[0m"),
-            3
-        );
+        assert_eq!(TableFormatter::visible_width("\u{1b}[31mabc\u{1b}[0m"), 3);
     }
 
     #[test]
     fn truncate_cell_clips_and_keeps_short() {
         assert_eq!(TableFormatter::truncate_cell("abcdef", 4), "abc…");
-        assert_eq!(TableFormatter::visible_width(&TableFormatter::truncate_cell("abcdef", 4)), 4);
+        assert_eq!(
+            TableFormatter::visible_width(&TableFormatter::truncate_cell("abcdef", 4)),
+            4
+        );
         assert_eq!(TableFormatter::truncate_cell("abc", 5), "abc");
     }
 

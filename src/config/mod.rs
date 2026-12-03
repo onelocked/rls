@@ -1,5 +1,5 @@
 use crate::error::{ConfigErrorKind, RlsError};
-use crate::theme::{load_theme, Theme};
+use crate::theme::{Theme, load_theme};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -84,9 +84,7 @@ impl Config {
                     )))),
                 ),
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (Config::default(), None)
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
             Err(error) => (Config::default(), Some(RlsError::Io(error))),
         }
     }

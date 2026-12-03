@@ -3,11 +3,11 @@ use crate::config::Config;
 use crate::entry::{Entry, EntryMetadata};
 use crate::error::Result;
 use crate::formatter::{
-    column_config::{parse_columns, ColumnKey},
     TableFormatter,
+    column_config::{ColumnKey, parse_columns},
 };
 use crate::lister;
-use crate::sorter::{sort_entries, SortOptions};
+use crate::sorter::{SortOptions, sort_entries};
 use crate::utils::fs_metadata;
 use std::fs::DirEntry;
 use std::os::unix::ffi::OsStrExt;
@@ -36,11 +36,7 @@ pub fn list_directory(directory: &str, args: &Args, config: &Config) -> Result<(
             }
         }
     }
-    let formatter = TableFormatter::new(
-        args.show_icons,
-        config.permission_format.clone(),
-        columns,
-    );
+    let formatter = TableFormatter::new(args.show_icons, config.permission_format.clone(), columns);
     let output = formatter.format(&entries);
     if !output.is_empty() {
         println!("{}", output);
@@ -220,8 +216,7 @@ mod tests {
 
     #[test]
     fn large_directories_stat_in_parallel() {
-        let dir =
-            std::env::temp_dir().join(format!("rls-listing-large-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rls-listing-large-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         for i in 0..PARALLEL_THRESHOLD + 1 {

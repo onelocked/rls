@@ -10,7 +10,7 @@ mod theme;
 mod utils;
 
 use args::Args;
-use error::{RlsError, Result};
+use error::{Result, RlsError};
 use std::io::IsTerminal;
 
 fn main() {
@@ -38,8 +38,7 @@ fn run() -> Result<bool> {
     let (config, config_error) = config::Config::load();
     let args = Args::parse(&config);
 
-    let no_color =
-        args.no_color || config.theme == "none" || !std::io::stdout().is_terminal();
+    let no_color = args.no_color || config.theme == "none" || !std::io::stdout().is_terminal();
     theme::set_no_color(no_color);
     if no_color {
         colored::control::set_override(false);

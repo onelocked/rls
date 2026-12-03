@@ -1,5 +1,5 @@
 use crate::entry::EntryMetadata;
-use crate::theme::{color_value_to_color, get_file_color_as, is_no_color, Theme};
+use crate::theme::{Theme, color_value_to_color, get_file_color_as, is_no_color};
 use colored::*;
 use std::collections::HashMap;
 use std::path::Path;
@@ -85,10 +85,7 @@ fn style_as(text: String, path: &Path, kind: FileKind) -> ColoredString {
     }
     match kind {
         FileKind::Directory => text.color(get_file_color_as(path, true)).bold(),
-        FileKind::Symlink => text
-            .color(RESOLVED.symlink)
-            .italic()
-            .underline(),
+        FileKind::Symlink => text.color(RESOLVED.symlink).italic().underline(),
         FileKind::Executable => text.color(RESOLVED.executable).bold(),
         FileKind::File => text.color(get_file_color_as(path, false)),
     }
@@ -233,9 +230,7 @@ fn format_octal_permissions(mode: u32) -> String {
     let group = ((perms >> 3) & 0o7)
         .to_string()
         .color(RESOLVED.permission_write);
-    let other = (perms & 0o7)
-        .to_string()
-        .color(RESOLVED.permission_exec);
+    let other = (perms & 0o7).to_string().color(RESOLVED.permission_exec);
 
     format!("{}{}{}{}", file_type, user, group, other)
 }
@@ -256,31 +251,25 @@ fn format_binary_permissions(mode: u32) -> String {
 
     for c in binary[0..3].chars() {
         colored_binary.push(if c == '1' {
-            "1".color(RESOLVED.permission_read)
-                .to_string()
+            "1".color(RESOLVED.permission_read).to_string()
         } else {
-            "0".color(RESOLVED.permission_none)
-                .to_string()
+            "0".color(RESOLVED.permission_none).to_string()
         });
     }
 
     for c in binary[3..6].chars() {
         colored_binary.push(if c == '1' {
-            "1".color(RESOLVED.permission_write)
-                .to_string()
+            "1".color(RESOLVED.permission_write).to_string()
         } else {
-            "0".color(RESOLVED.permission_none)
-                .to_string()
+            "0".color(RESOLVED.permission_none).to_string()
         });
     }
 
     for c in binary[6..9].chars() {
         colored_binary.push(if c == '1' {
-            "1".color(RESOLVED.permission_exec)
-                .to_string()
+            "1".color(RESOLVED.permission_exec).to_string()
         } else {
-            "0".color(RESOLVED.permission_none)
-                .to_string()
+            "0".color(RESOLVED.permission_none).to_string()
         });
     }
 
@@ -363,43 +352,19 @@ fn format_permissions_no_color(mode: u32, format: Option<&str>) -> String {
                 "-"
             };
             let user_x = if mode & 0o100 != 0 {
-                if mode & 0o4000 != 0 {
-                    "s"
-                } else {
-                    "x"
-                }
+                if mode & 0o4000 != 0 { "s" } else { "x" }
             } else {
-                if mode & 0o4000 != 0 {
-                    "S"
-                } else {
-                    "-"
-                }
+                if mode & 0o4000 != 0 { "S" } else { "-" }
             };
             let group_x = if mode & 0o10 != 0 {
-                if mode & 0o2000 != 0 {
-                    "s"
-                } else {
-                    "x"
-                }
+                if mode & 0o2000 != 0 { "s" } else { "x" }
             } else {
-                if mode & 0o2000 != 0 {
-                    "S"
-                } else {
-                    "-"
-                }
+                if mode & 0o2000 != 0 { "S" } else { "-" }
             };
             let other_x = if mode & 0o1 != 0 {
-                if mode & 0o1000 != 0 {
-                    "t"
-                } else {
-                    "x"
-                }
+                if mode & 0o1000 != 0 { "t" } else { "x" }
             } else {
-                if mode & 0o1000 != 0 {
-                    "T"
-                } else {
-                    "-"
-                }
+                if mode & 0o1000 != 0 { "T" } else { "-" }
             };
             format!(
                 "{}{}{}{}{}{}{}{}{}{}",
@@ -481,32 +446,34 @@ fn format_permissions_no_color(mode: u32, format: Option<&str>) -> String {
 
 fn triplet(mode: u32, shift: u32) -> String {
     let r = if mode >> (shift + 2) & 1u32 != 0 {
-        "r".color(RESOLVED.permission_read)
-            .to_string()
+        "r".color(RESOLVED.permission_read).to_string()
     } else {
-        "-".color(RESOLVED.permission_none)
-            .to_string()
+        "-".color(RESOLVED.permission_none).to_string()
     };
     let w = if mode >> (shift + 1) & 1u32 != 0 {
-        "w".color(RESOLVED.permission_write)
-            .to_string()
+        "w".color(RESOLVED.permission_write).to_string()
     } else {
-        "-".color(RESOLVED.permission_none)
-            .to_string()
+        "-".color(RESOLVED.permission_none).to_string()
     };
     let x = if mode >> shift & 1u32 != 0 {
-        "x".color(RESOLVED.permission_exec)
-            .to_string()
+        "x".color(RESOLVED.permission_exec).to_string()
     } else {
-        "-".color(RESOLVED.permission_none)
-            .to_string()
+        "-".color(RESOLVED.permission_none).to_string()
     };
     format!("{}{}{}", r, w, x)
 }
 
 fn push_triplet_no_color(out: &mut String, mode: u32, shift: u32) {
-    out.push(if mode >> (shift + 2) & 1u32 != 0 { 'r' } else { '-' });
-    out.push(if mode >> (shift + 1) & 1u32 != 0 { 'w' } else { '-' });
+    out.push(if mode >> (shift + 2) & 1u32 != 0 {
+        'r'
+    } else {
+        '-'
+    });
+    out.push(if mode >> (shift + 1) & 1u32 != 0 {
+        'w'
+    } else {
+        '-'
+    });
     out.push(if mode >> shift & 1u32 != 0 { 'x' } else { '-' });
 }
 

@@ -1,4 +1,4 @@
-use crate::utils::color::{colorize_icon_as, FileKind};
+use crate::utils::color::{FileKind, colorize_icon_as};
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -61,9 +61,7 @@ fn extension_icon(ext: &str) -> &'static str {
         | "stylelintrc" | "babelrc" | "editorconfig" | "browserslistrc" => "\u{e60b}",
         "xml" | "config" | "makefile" => "\u{f121}",
         "ini" | "conf" | "cfg" | "sys" | "reg" | "policy" => "\u{f013}",
-        "env" | "env-local" | "env-dev" | "env-prod" | "properties" | "opts" | "inf" => {
-            "\u{f462}"
-        }
+        "env" | "env-local" | "env-dev" | "env-prod" | "properties" | "opts" | "inf" => "\u{f462}",
         "dockerfile" | "dockerignore" => "\u{e7b0}",
         "git" | "gitignore" | "gitattributes" | "gitmodules" | "gitkeep" | "gitconfig" => {
             "\u{e702}"
@@ -191,7 +189,10 @@ mod tests {
 
     #[test]
     fn unknown_extension_and_folder_use_defaults() {
-        assert_eq!(get_icon_as(Path::new("notes.unknownext"), false), DEFAULT_ICON);
+        assert_eq!(
+            get_icon_as(Path::new("notes.unknownext"), false),
+            DEFAULT_ICON
+        );
         assert_eq!(get_icon_as(Path::new("src"), true), "\u{f121}");
         assert_eq!(get_icon_as(Path::new("random-dir"), true), FOLDER_ICON);
     }

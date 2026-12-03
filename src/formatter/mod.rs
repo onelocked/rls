@@ -1,5 +1,5 @@
 use crate::entry::Entry;
-use crate::utils::color::{colorize_file_name_as, FileKind};
+use crate::utils::color::{FileKind, colorize_file_name_as};
 use crate::utils::icons::{format_with_icon_as, get_icon_as};
 use std::path::Path;
 

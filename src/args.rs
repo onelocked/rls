@@ -146,9 +146,8 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
 
     ParseOutcome::Run(Args {
         directories,
-        show_icons: icons.unwrap_or_else(|| {
-            config.show_icons && crate::utils::tty::stdout_is_terminal()
-        }),
+        show_icons: icons
+            .unwrap_or_else(|| config.show_icons && crate::utils::tty::stdout_is_terminal()),
         no_color,
         show_hidden,
         show_user_group,
@@ -209,7 +208,10 @@ mod tests {
         let config = Config::default();
         assert!(matches!(parse(&["-h"], &config), ParseOutcome::Help));
         assert!(matches!(parse(&["-V"], &config), ParseOutcome::Version));
-        assert!(matches!(parse(&["-x"], &config), ParseOutcome::Unexpected(_)));
+        assert!(matches!(
+            parse(&["-x"], &config),
+            ParseOutcome::Unexpected(_)
+        ));
     }
 
     #[test]
