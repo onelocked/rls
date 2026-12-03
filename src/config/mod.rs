@@ -47,20 +47,12 @@ impl Default for SortConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-#[serde(default)]
-pub struct FilterConfig {
-    pub case_sensitive: bool,
-    pub no_dotfiles: bool,
-}
-
 // Unknown keys are ignored, so configs from the full rls build still load.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Config {
     pub show_icons: bool,
     pub sort: SortConfig,
-    pub filter: FilterConfig,
     pub formatters: FormatterConfig,
     pub theme: String,
     pub permission_format: String,
@@ -71,7 +63,6 @@ impl Default for Config {
         Self {
             show_icons: false,
             sort: SortConfig::default(),
-            filter: FilterConfig::default(),
             formatters: FormatterConfig::default(),
             theme: "default".to_string(),
             permission_format: "symbolic".to_string(),

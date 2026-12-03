@@ -6,7 +6,7 @@ pub struct Args {
     pub directories: Vec<String>,
     pub show_icons: bool,
     pub no_color: bool,
-    pub no_dotfiles: bool,
+    pub show_hidden: bool,
     pub show_user_group: bool,
     pub sort_dirs_first: bool,
     pub sort_case_sensitive: bool,
@@ -29,12 +29,10 @@ const HELP: &str = concat!(
     "  [DIRECTORY]...  The directories or files to list [default: .]\n",
     "\n",
     "Options:\n",
-    "  -a, --all                      Show dotfiles\n",
-    "  -A, --almost-all               Show dotfiles except . and ..\n",
+    "      --show-hidden              Show dotfiles\n",
     "      --no-color                 Disable colored output\n",
     "      --icons                    Show icons\n",
     "      --no-icons                 Hide icons\n",
-    "      --no-dotfiles              Hide dotfiles\n",
     "      --user-group               Show user and group columns\n",
     "      --sort-dirs-first          List directories before files\n",
     "      --no-sort-dirs-first       Do not group directories first\n",
@@ -98,11 +96,9 @@ impl Args {
 fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> ParseOutcome {
     let mut directories = Vec::new();
     let mut positional_only = false;
-    let mut all = false;
-    let mut almost_all = false;
     let mut no_color = false;
     let mut icons: Option<bool> = None;
-    let mut no_dotfiles_flag = false;
+    let mut show_hidden = false;
     let mut show_user_group = false;
     let mut sort_dirs_first: Option<bool> = None;
     let mut sort_case_sensitive: Option<bool> = None;
@@ -120,12 +116,10 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
         }
         if let Some(long) = text.strip_prefix("--") {
             match long {
-                "all" => all = true,
-                "almost-all" => almost_all = true,
                 "no-color" => no_color = true,
                 "icons" => icons = Some(true),
                 "no-icons" => icons = Some(false),
-                "no-dotfiles" => no_dotfiles_flag = true,
+                "show-hidden" => show_hidden = true,
                 "user-group" => show_user_group = true,
                 "sort-dirs-first" => sort_dirs_first = Some(true),
                 "no-sort-dirs-first" => sort_dirs_first = Some(false),
@@ -141,8 +135,6 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
         }
         for short in text[1..].chars() {
             match short {
-                'a' => all = true,
-                'A' => almost_all = true,
                 'h' => return ParseOutcome::Help,
                 'V' => return ParseOutcome::Version,
                 _ => return ParseOutcome::Unexpected(text.to_string()),
@@ -158,7 +150,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I, config: &Config) -> Par
         directories,
         show_icons: icons.unwrap_or(config.show_icons && std::io::stdout().is_terminal()),
         no_color,
-        no_dotfiles: (no_dotfiles_flag || config.filter.no_dotfiles) && !all && !almost_all,
+        show_hidden,
         show_user_group,
         sort_dirs_first: sort_dirs_first.unwrap_or(config.sort.dirs_first),
         sort_case_sensitive: sort_case_sensitive.unwrap_or(config.sort.case_sensitive),
@@ -186,7 +178,7 @@ mod tests {
         let args = run(&[], &Config::default());
         assert_eq!(args.directories, ["."]);
         assert!(!args.no_color);
-        assert!(!args.no_dotfiles);
+        assert!(!args.show_hidden);
     }
 
     #[test]
@@ -206,21 +198,18 @@ mod tests {
     }
 
     #[test]
-    fn all_and_almost_all_disable_the_dotfile_filter() {
-        let mut config = Config::default();
-        config.filter.no_dotfiles = true;
-        assert!(!run(&["-aA"], &config).no_dotfiles);
-        assert!(!run(&["-a"], &config).no_dotfiles);
-        assert!(!run(&["--almost-all"], &config).no_dotfiles);
+    fn show_hidden_is_opt_in() {
+        let config = Config::default();
+        assert!(!run(&[], &config).show_hidden);
+        assert!(run(&["--show-hidden"], &config).show_hidden);
     }
 
     #[test]
     fn clustered_short_flags_parse() {
-        let mut config = Config::default();
-        config.filter.no_dotfiles = true;
-        assert!(!run(&["-aA"], &config).no_dotfiles);
-        assert!(matches!(parse(&["-aAh"], &config), ParseOutcome::Help));
-        assert!(matches!(parse(&["-ax"], &config), ParseOutcome::Unexpected(_)));
+        let config = Config::default();
+        assert!(matches!(parse(&["-h"], &config), ParseOutcome::Help));
+        assert!(matches!(parse(&["-V"], &config), ParseOutcome::Version));
+        assert!(matches!(parse(&["-x"], &config), ParseOutcome::Unexpected(_)));
     }
 
     #[test]

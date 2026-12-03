@@ -72,7 +72,7 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
 
     let candidates: Vec<(String, PathBuf)> = paths
         .into_iter()
-        .filter_map(|path| candidate(path, args.no_dotfiles))
+        .filter_map(|path| candidate(path, args.show_hidden))
         .collect();
 
     let metadata = if candidates.len() < PARALLEL_THRESHOLD {
@@ -91,13 +91,13 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         .collect())
 }
 
-fn candidate(path: PathBuf, no_dotfiles: bool) -> Option<(String, PathBuf)> {
+fn candidate(path: PathBuf, show_hidden: bool) -> Option<(String, PathBuf)> {
     let name = path.file_name()?.to_string_lossy();
     // `read_dir` never yields these; guard explicit walkers that might.
     if name == "." || name == ".." {
         return None;
     }
-    if no_dotfiles && name.starts_with('.') {
+    if !show_hidden && name.starts_with('.') {
         return None;
     }
     Some((name.into_owned(), path))
@@ -138,7 +138,7 @@ mod tests {
             directories: vec![directory.to_string_lossy().into_owned()],
             show_icons: false,
             no_color: true,
-            no_dotfiles: false,
+            show_hidden: false,
             show_user_group: false,
             sort_dirs_first: false,
             sort_case_sensitive: true,
@@ -158,6 +158,33 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "file.txt");
         assert_eq!(entries[0].metadata.size, 5);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hidden_files_are_excluded_by_default() {
+        let dir = std::env::temp_dir().join(format!("rls-hidden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("visible"), "").unwrap();
+        fs::write(dir.join(".hidden"), "").unwrap();
+
+        let mut args = args_for(&dir);
+        let names: Vec<String> = collect_entries(&args.directories[0], &args)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["visible"]);
+
+        args.show_hidden = true;
+        let names: Vec<String> = collect_entries(&args.directories[0], &args)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["visible", ".hidden"]);
 
         fs::remove_dir_all(&dir).unwrap();
     }
