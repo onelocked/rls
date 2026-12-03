@@ -9,7 +9,9 @@ use crate::formatter::{
 use crate::lister;
 use crate::sorter::{sort_entries, SortOptions};
 use crate::utils::fs_metadata;
-use std::path::{Path, PathBuf};
+use std::fs::DirEntry;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 /// At and above this many candidates, metadata is gathered on several threads.
 /// `lstat` is the dominant per-entry cost, so threads pay off well below 1k.
@@ -69,11 +71,11 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         }]);
     }
 
-    let paths = lister::read_dir(directory)?;
+    let entries = lister::read_dir(directory)?;
 
-    let candidates: Vec<(String, PathBuf)> = paths
+    let candidates: Vec<(String, DirEntry)> = entries
         .into_iter()
-        .filter_map(|path| candidate(path, args.show_hidden))
+        .filter_map(|entry| candidate(entry, args.show_hidden))
         .collect();
 
     let metadata = if candidates.len() < PARALLEL_THRESHOLD {
@@ -89,31 +91,36 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         .collect())
 }
 
-fn candidate(path: PathBuf, show_hidden: bool) -> Option<(String, PathBuf)> {
-    let name = path.file_name()?.to_string_lossy();
+fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(String, DirEntry)> {
+    let os_name = entry.file_name();
+    let bytes = os_name.as_bytes();
     // `read_dir` never yields these; guard explicit walkers that might.
-    if name == "." || name == ".." {
+    if bytes == b"." || bytes == b".." {
         return None;
     }
-    if !show_hidden && name.starts_with('.') {
+    if !show_hidden && bytes.first() == Some(&b'.') {
         return None;
     }
-    Some((name.into_owned(), path))
+    let name = os_name
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned());
+    Some((name, entry))
 }
 
-fn sequential_metadata(candidates: &[(String, PathBuf)]) -> Vec<Option<EntryMetadata>> {
+fn sequential_metadata(candidates: &[(String, DirEntry)]) -> Vec<Option<EntryMetadata>> {
     candidates
         .iter()
-        .map(|(_, path)| {
+        .map(|(_, entry)| {
             // Removed between reading the directory and inspecting it.
-            path.symlink_metadata()
+            entry
+                .metadata()
                 .ok()
                 .map(|metadata| fs_metadata::from_metadata(&metadata))
         })
         .collect()
 }
 
-fn parallel_metadata(candidates: &[(String, PathBuf)]) -> Vec<Option<EntryMetadata>> {
+fn parallel_metadata(candidates: &[(String, DirEntry)]) -> Vec<Option<EntryMetadata>> {
     let threads = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
@@ -128,10 +135,10 @@ fn parallel_metadata(candidates: &[(String, PathBuf)]) -> Vec<Option<EntryMetada
     std::thread::scope(|scope| {
         for (slots, chunk) in metadata.chunks_mut(chunk).zip(candidates.chunks(chunk)) {
             scope.spawn(move || {
-                for (slot, (_, path)) in slots.iter_mut().zip(chunk) {
+                for (slot, (_, entry)) in slots.iter_mut().zip(chunk) {
                     // Removed between reading the directory and inspecting it.
-                    *slot = path
-                        .symlink_metadata()
+                    *slot = entry
+                        .metadata()
                         .ok()
                         .map(|metadata| fs_metadata::from_metadata(&metadata));
                 }
