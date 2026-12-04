@@ -1,10 +1,13 @@
 mod args;
+mod color;
 mod entry;
 mod formatter;
+mod icons;
 mod lister;
 mod listing;
+mod metadata;
 mod sorter;
-mod utils;
+mod tty;
 
 use args::Args;
 
@@ -32,8 +35,8 @@ fn run() -> std::io::Result<bool> {
 
     let no_color = args.no_color
         || std::env::var_os("NO_COLOR").is_some()
-        || !utils::tty::stdout_is_terminal();
-    utils::color::set_no_color(no_color);
+        || !tty::stdout_is_terminal();
+    color::set_no_color(no_color);
     restore_default_sigpipe();
 
     let multiple = args.directories.len() > 1;

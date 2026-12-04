@@ -2,8 +2,8 @@ use crate::args::Args;
 use crate::entry::{Entry, EntryMetadata};
 use crate::formatter::{TableFormatter, column_config::ColumnKey};
 use crate::lister::{self, Dir};
+use crate::metadata;
 use crate::sorter::{SortOptions, sort_entries};
-use crate::utils::fs_metadata;
 use std::ffi::{OsStr, OsString};
 use std::io::{Result, Write};
 use std::os::fd::AsRawFd;
@@ -61,7 +61,7 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
             .file_name()
             .map(OsString::from)
             .unwrap_or_else(|| OsString::from(directory));
-        let mut metadata = fs_metadata::from_metadata(&metadata);
+        let mut metadata = metadata::from_metadata(&metadata);
         if args.show_hidden && metadata.is_symlink {
             metadata.link_target = read_link_target(path);
         }
@@ -146,7 +146,7 @@ fn entry_metadata(
     if rc != 0 {
         return None;
     }
-    let mut metadata = fs_metadata::from_stat(&stat);
+    let mut metadata = metadata::from_stat(&stat);
     if show_link_target && metadata.is_symlink {
         metadata.link_target = read_link_target(&Path::new(directory).join(name));
     }

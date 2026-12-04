@@ -1,7 +1,7 @@
 use super::column_config::ColumnKey;
+use crate::color::{self, FileKind, PALETTE, RESET, Run, permission_runs, push_size_text};
 use crate::entry::{Entry, EntryMetadata};
-use crate::utils::color::{self, FileKind, PALETTE, RESET, Run, permission_runs, push_size_text};
-use crate::utils::icons::get_icon_as;
+use crate::icons::get_icon_as;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
@@ -441,7 +441,7 @@ impl TableFormatter {
             row_widths.push(row);
         }
 
-        if crate::utils::tty::stdout_is_terminal() {
+        if crate::tty::stdout_is_terminal() {
             if let Some(term_width) = Self::terminal_width() {
                 let overhead = self.column_count * (Self::PADDING * 2 + 1) + 1;
                 Self::shrink_to_budget(&mut widths, term_width.saturating_sub(overhead));
