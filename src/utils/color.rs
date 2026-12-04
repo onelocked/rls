@@ -102,53 +102,66 @@ impl FileKind {
     }
 }
 
-pub fn size_text(size: u64) -> String {
-    if size < 1024 {
-        format!("{}B", size)
-    } else if size < 1024 * 1024 {
-        format!("{:.1}K", size as f64 / 1024.0)
-    } else if size < 1024 * 1024 * 1024 {
-        format!("{:.1}M", size as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1}G", size as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
+/// One stretch of cell text and the SGR parameters styling it, if any.
+pub(crate) struct Run<'a> {
+    pub(crate) codes: Option<&'static str>,
+    pub(crate) text: &'a str,
 }
 
-pub fn colorize_permissions(mode: u32) -> String {
-    if is_no_color() {
-        return format_permissions_no_color(mode);
-    }
-    let mut out = String::with_capacity(40);
-    let kind = octal_file_type(mode);
-    let kind_code = if kind == "-" {
-        PALETTE.permission_none
-    } else {
-        PALETTE.permission_dir
-    };
-    push_painted(&mut out, Some(kind_code), kind);
-    let perms = mode & 0o777;
-    for (code, digit) in [
-        (PALETTE.permission_read, perms >> 6),
-        (PALETTE.permission_write, perms >> 3),
-        (PALETTE.permission_exec, perms),
-    ] {
-        push_painted(&mut out, Some(code), &(digit & 7).to_string());
-    }
-    out
-}
+const DIGITS: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
 
-fn octal_file_type(mode: u32) -> &'static str {
-    if mode & 0o170000 == 0o120000 {
+pub(crate) fn permission_runs(mode: u32) -> [Run<'static>; 4] {
+    let kind = if mode & 0o170000 == 0o120000 {
         "l"
     } else if mode & 0o170000 == 0o040000 {
         "d"
     } else {
         "-"
-    }
+    };
+    let kind_codes = if kind == "-" {
+        PALETTE.permission_none
+    } else {
+        PALETTE.permission_dir
+    };
+    let perms = mode & 0o777;
+    [
+        Run {
+            codes: Some(kind_codes),
+            text: kind,
+        },
+        Run {
+            codes: Some(PALETTE.permission_read),
+            text: DIGITS[(perms >> 6) as usize & 7],
+        },
+        Run {
+            codes: Some(PALETTE.permission_write),
+            text: DIGITS[(perms >> 3) as usize & 7],
+        },
+        Run {
+            codes: Some(PALETTE.permission_exec),
+            text: DIGITS[perms as usize & 7],
+        },
+    ]
 }
 
-fn format_permissions_no_color(mode: u32) -> String {
-    format!("{}{:03o}", octal_file_type(mode), mode & 0o777)
+pub fn push_size_text(out: &mut String, size: u64) {
+    use std::fmt::Write;
+
+    let scale = match size {
+        0..=1023 => {
+            let _ = write!(out, "{size}B");
+            return;
+        }
+        1024..=1_048_575 => 1024.0,
+        1_048_576..=1_073_741_823 => 1024.0 * 1024.0,
+        _ => 1024.0 * 1024.0 * 1024.0,
+    };
+    let unit = match scale as u64 {
+        1024 => 'K',
+        1_048_576 => 'M',
+        _ => 'G',
+    };
+    let _ = write!(out, "{:.1}{unit}", size as f64 / scale);
 }
 
 // `localtime_r` takes a `time_t` and the libc crate offers no other name for it; the alias is only deprecated for 32-bit musl.
@@ -199,22 +212,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permissions_include_file_type() {
-        set_no_color(true);
-        assert_eq!(colorize_permissions(0o040755), "d755");
-        assert_eq!(colorize_permissions(0o120777), "l777");
-        assert_eq!(colorize_permissions(0o100644), "-644");
-        set_no_color(false);
-        assert_eq!(
-            colorize_permissions(0o100754),
-            "\u{1b}[90m-\u{1b}[0m\u{1b}[36m7\u{1b}[0m\u{1b}[33m5\u{1b}[0m\u{1b}[31m4\u{1b}[0m"
-        );
-        assert_eq!(
-            colorize_permissions(0o040755),
-            "\u{1b}[34md\u{1b}[0m\u{1b}[36m7\u{1b}[0m\u{1b}[33m5\u{1b}[0m\u{1b}[31m5\u{1b}[0m"
-        );
+    fn size_text_uses_one_decimal_per_unit() {
+        let mut out = String::new();
+        for (size, expected) in [
+            (0, "0B"),
+            (1023, "1023B"),
+            (1024, "1.0K"),
+            (1536, "1.5K"),
+            (2304, "2.2K"),
+            (1 << 20, "1.0M"),
+            (1 << 30, "1.0G"),
+        ] {
+            out.clear();
+            push_size_text(&mut out, size);
+            assert_eq!(out, expected);
+        }
     }
-
     #[test]
     fn date_formats_to_three_parts() {
         let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);

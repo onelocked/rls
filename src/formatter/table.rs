@@ -1,22 +1,172 @@
 use super::column_config::ColumnKey;
-use super::render_entry_name;
 use crate::entry::{Entry, EntryMetadata};
-use crate::utils::color::{self, PALETTE, RESET, colorize_permissions, size_text};
+use crate::utils::color::{self, FileKind, PALETTE, RESET, Run, permission_runs, push_size_text};
+use crate::utils::icons::get_icon_as;
 use std::borrow::Cow;
-use std::cell::{Cell as MinuteCell, RefCell};
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-struct Cell {
-    text: String,
-    width: usize,
+/// A table cell as styled text runs; building one allocates only for non-UTF-8 names.
+enum Cell<'a> {
+    Name {
+        icon: Option<(Option<&'static str>, &'static str)>,
+        name: Cow<'a, str>,
+        is_dir: bool,
+        codes: Option<&'static str>,
+        target: Option<&'a str>,
+    },
+    Painted(&'static str, &'a str),
+    Permissions(u32),
+}
+
+impl Cell<'_> {
+    fn runs(&self) -> impl Iterator<Item = Run<'_>> {
+        let runs: [Option<Run>; 6] = match self {
+            Cell::Name {
+                icon,
+                name,
+                is_dir,
+                codes,
+                target,
+            } => [
+                icon.map(|(codes, icon)| Run { codes, text: icon }),
+                icon.is_some().then_some(Run {
+                    codes: None,
+                    text: " ",
+                }),
+                Some(Run {
+                    codes: *codes,
+                    text: name,
+                }),
+                is_dir.then_some(Run {
+                    codes: *codes,
+                    text: "/",
+                }),
+                target.map(|_| Run {
+                    codes: None,
+                    text: " -> ",
+                }),
+                target.map(|target| Run {
+                    codes: None,
+                    text: target,
+                }),
+            ],
+            Cell::Painted(codes, text) => [
+                Some(Run {
+                    codes: Some(*codes),
+                    text,
+                }),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+            Cell::Permissions(mode) => {
+                let [kind, user, group, other] = permission_runs(*mode);
+                [Some(kind), Some(user), Some(group), Some(other), None, None]
+            }
+        };
+        runs.into_iter().flatten()
+    }
+
+    fn has_escape(&self) -> bool {
+        self.runs().any(|run| run.text.contains('\u{1b}'))
+    }
+
+    /// The cell as one string, the way it was rendered before runs existed.
+    fn text(&self, colour: bool) -> String {
+        let mut out = String::new();
+        push_runs(&mut out, self.runs(), colour);
+        out
+    }
+
+    fn width(&self, colour: bool) -> usize {
+        if self.has_escape() {
+            return TableFormatter::visible_width(&self.text(colour));
+        }
+        self.runs().map(|run| run.text.width()).sum()
+    }
+}
+
+fn open_style(out: &mut String, codes: &str) {
+    out.push_str("\u{1b}[");
+    out.push_str(codes);
+    out.push('m');
+}
+
+/// Writes runs, opening a style only when it changes and resetting when one is left open.
+fn push_runs<'a>(out: &mut String, runs: impl Iterator<Item = Run<'a>>, colour: bool) {
+    let mut open: Option<&'static str> = None;
+    for run in runs {
+        let codes = run.codes.filter(|_| colour);
+        if codes != open {
+            if open.is_some() {
+                out.push_str(RESET);
+            }
+            if let Some(codes) = codes {
+                open_style(out, codes);
+            }
+            open = codes;
+        }
+        out.push_str(run.text);
+    }
+    if open.is_some() {
+        out.push_str(RESET);
+    }
+}
+
+/// Writes the first `max - 1` columns of the cell followed by `…`, as `truncate_cell` does.
+fn push_truncated(out: &mut String, cell: &Cell<'_>, colour: bool, max: usize) -> usize {
+    if cell.has_escape() {
+        let truncated = TableFormatter::truncate_cell(&cell.text(colour), max);
+        let width = TableFormatter::visible_width(&truncated);
+        out.push_str(&truncated);
+        return width;
+    }
+    if max == 0 {
+        return 0;
+    }
+    if max == 1 {
+        out.push('…');
+        return 1;
+    }
+    let mut open: Option<&'static str> = None;
+    let mut kept = 0;
+    'runs: for run in cell.runs() {
+        let codes = run.codes.filter(|_| colour);
+        if codes != open {
+            if open.is_some() {
+                out.push_str(RESET);
+            }
+            if let Some(codes) = codes {
+                open_style(out, codes);
+            }
+            open = codes;
+        }
+        for c in run.text.chars() {
+            let char_width = c.width().unwrap_or(0);
+            if kept + char_width > max - 1 {
+                break 'runs;
+            }
+            kept += char_width;
+            out.push(c);
+        }
+    }
+    out.push('…');
+    if colour && cell.runs().any(|run| run.codes.is_some()) {
+        out.push_str(RESET);
+    }
+    kept + 1
 }
 
 pub struct TableFormatter {
     show_icons: bool,
-    last_minute: MinuteCell<u64>,
-    last_text: RefCell<Option<String>>,
+    last_minute: u64,
+    last_text: String,
+    size_text: String,
     columns: [ColumnKey; 6],
     column_count: usize,
     users: HashMap<u32, String>,
@@ -28,8 +178,9 @@ impl TableFormatter {
         Self {
             show_icons,
             columns,
-            last_minute: MinuteCell::new(u64::MAX),
-            last_text: RefCell::new(None),
+            last_minute: u64::MAX,
+            last_text: String::new(),
+            size_text: String::new(),
             column_count,
             users: HashMap::new(),
             groups: HashMap::new(),
@@ -113,37 +264,6 @@ impl TableFormatter {
         }
     }
 
-    fn create_row(
-        cells: &[Cell],
-        widths: &[usize],
-        align_right: &[bool],
-        colored_pipe: &str,
-        out: &mut String,
-    ) {
-        out.push_str(colored_pipe);
-        for ((cell, &width), &right) in cells.iter().zip(widths.iter()).zip(align_right.iter()) {
-            out.push(' ');
-            let (text, text_width) = if cell.width > width {
-                let truncated = Self::truncate_cell(&cell.text, width);
-                let truncated_width = Self::visible_width(&truncated);
-                (Cow::Owned(truncated), truncated_width)
-            } else {
-                (Cow::Borrowed(cell.text.as_str()), cell.width)
-            };
-            let padding = width.saturating_sub(text_width);
-            if right {
-                out.extend(std::iter::repeat_n(' ', padding));
-                out.push_str(&text);
-            } else {
-                out.push_str(&text);
-                out.extend(std::iter::repeat_n(' ', padding));
-            }
-            out.push(' ');
-            out.push_str(colored_pipe);
-        }
-        out.push('\n');
-    }
-
     fn truncate_cell(content: &str, max: usize) -> String {
         if Self::visible_width(content) <= max {
             return content.to_string();
@@ -223,55 +343,70 @@ impl TableFormatter {
         (rc == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
     }
 
-    fn paint(codes: &'static str, text: &str) -> String {
-        let mut out = String::with_capacity(text.len() + RESET.len() + 8);
-        color::push_painted(&mut out, Some(codes), text);
-        out
-    }
-
-    fn render_column(
-        &mut self,
-        entry: &Entry,
-        metadata: &EntryMetadata,
+    fn render_cell<'a>(
+        &'a mut self,
+        entry: &'a Entry,
+        metadata: &'a EntryMetadata,
         column: &ColumnKey,
-    ) -> String {
+    ) -> Cell<'a> {
         match column {
-            ColumnKey::Permissions => colorize_permissions(metadata.permissions),
-            ColumnKey::Size => Self::paint(PALETTE.size, &size_text(metadata.size)),
-            ColumnKey::Modified => {
-                Self::paint(PALETTE.date, &self.format_timestamp(metadata.modified))
+            ColumnKey::Permissions => Cell::Permissions(metadata.permissions),
+            ColumnKey::Size => {
+                self.size_text.clear();
+                push_size_text(&mut self.size_text, metadata.size);
+                Cell::Painted(PALETTE.size, &self.size_text)
             }
-            ColumnKey::User => Self::paint(
+            ColumnKey::Modified => {
+                Cell::Painted(PALETTE.date, self.format_timestamp(metadata.modified))
+            }
+            ColumnKey::User => Cell::Painted(
                 PALETTE.user,
                 self.users
                     .entry(metadata.uid)
                     .or_insert_with(|| resolve_user(metadata.uid)),
             ),
-            ColumnKey::Group => Self::paint(
+            ColumnKey::Group => Cell::Painted(
                 PALETTE.group,
                 self.groups
                     .entry(metadata.gid)
                     .or_insert_with(|| resolve_group(metadata.gid)),
             ),
-            ColumnKey::Name => render_entry_name(entry, self.show_icons),
+            ColumnKey::Name => {
+                let name = entry.name.to_string_lossy();
+                let kind = FileKind::of_entry(metadata);
+                let is_dir = kind == FileKind::Directory;
+                let icon = self.show_icons.then(|| {
+                    let icon = get_icon_as(Path::new(&*name), is_dir);
+                    let codes = if kind == FileKind::Symlink {
+                        Some(PALETTE.symlink_icon)
+                    } else {
+                        kind.style()
+                    };
+                    (codes, icon)
+                });
+                Cell::Name {
+                    icon,
+                    name,
+                    is_dir,
+                    codes: kind.style(),
+                    target: metadata.link_target.as_deref(),
+                }
+            }
         }
     }
 
-    fn format_timestamp(&self, seconds: u64) -> String {
+    fn format_timestamp(&mut self, seconds: u64) -> &str {
         if seconds == 0 {
-            return "-".to_string();
+            return "-";
         }
         let minute = seconds / 60;
-        if self.last_minute.get() == minute {
-            if let Some(text) = self.last_text.borrow().as_ref() {
-                return text.clone();
-            }
+        if self.last_minute != minute {
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+            self.last_text.clear();
+            self.last_text.push_str(&color::date_text(&time));
+            self.last_minute = minute;
         }
-        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        let text = color::date_text(&time);
-        self.last_minute.set(minute);
-        *self.last_text.borrow_mut() = Some(text.clone());
-        text
+        &self.last_text
     }
 
     pub fn format(&mut self, files: &[Entry]) -> String {
@@ -279,6 +414,7 @@ impl TableFormatter {
             return String::new();
         }
 
+        let colour = !color::is_no_color();
         let columns = self.columns;
         let columns = &columns[..self.column_count];
         let headers: Vec<String> = columns
@@ -289,19 +425,20 @@ impl TableFormatter {
             .iter()
             .map(|header| Self::visible_width(header))
             .collect();
-        let mut rows = Vec::with_capacity(files.len());
 
+        // Pass one measures every cell; pass two renders, once the column widths are final.
+        let mut row_widths: Vec<[u16; 6]> = Vec::with_capacity(files.len());
         for entry in files {
-            let mut cells = Vec::with_capacity(self.column_count);
+            let mut row = [0; 6];
             for (idx, column) in columns.iter().enumerate() {
-                let text = self.render_column(entry, &entry.metadata, column);
-                let width = Self::visible_width(&text);
+                let cell = self.render_cell(entry, &entry.metadata, column);
+                let width = cell.width(colour);
+                row[idx] = width as u16;
                 if width > widths[idx] {
                     widths[idx] = width;
                 }
-                cells.push(Cell { text, width });
             }
-            rows.push(cells);
+            row_widths.push(row);
         }
 
         if crate::utils::tty::stdout_is_terminal() {
@@ -315,13 +452,11 @@ impl TableFormatter {
         let mut colored_pipe = String::new();
         color::push_painted(&mut colored_pipe, Some(PALETTE.border), "│");
 
-        let text_bytes: usize = rows
-            .iter()
-            .map(|cells| cells.iter().map(|cell| cell.text.len()).sum::<usize>())
-            .sum();
-        let row_overhead = self.column_count * (colored_pipe.len() + 2) + 1;
+        let colour_bytes = if colour { 40 } else { 0 };
         let mut output = String::with_capacity(
-            text_bytes + rows.len() * row_overhead + widths.iter().sum::<usize>() + 64,
+            files.len() * (widths.iter().sum::<usize>() + self.column_count * colour_bytes)
+                + files.len() * (self.column_count * (colored_pipe.len() + 2) + 1)
+                + 64,
         );
         Self::push_border(&mut output, '┌', '┬', '┐', &widths);
         output.push('\n');
@@ -329,8 +464,28 @@ impl TableFormatter {
         Self::push_border(&mut output, '├', '┼', '┤', &widths);
         output.push('\n');
 
-        for cells in rows {
-            Self::create_row(&cells, &widths, &alignments, &colored_pipe, &mut output);
+        for (entry, row) in files.iter().zip(&row_widths) {
+            output.push_str(&colored_pipe);
+            for (idx, column) in columns.iter().enumerate() {
+                let cell = self.render_cell(entry, &entry.metadata, column);
+                let width = widths[idx];
+                let cell_width = row[idx] as usize;
+                output.push(' ');
+                let padding = if cell_width > width {
+                    width - push_truncated(&mut output, &cell, colour, width)
+                } else if alignments[idx] {
+                    output.extend(std::iter::repeat_n(' ', width - cell_width));
+                    push_runs(&mut output, cell.runs(), colour);
+                    0
+                } else {
+                    push_runs(&mut output, cell.runs(), colour);
+                    width - cell_width
+                };
+                output.extend(std::iter::repeat_n(' ', padding));
+                output.push(' ');
+                output.push_str(&colored_pipe);
+            }
+            output.push('\n');
         }
 
         Self::push_border(&mut output, '└', '┴', '┘', &widths);
@@ -384,7 +539,9 @@ fn resolve_group(gid: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::TableFormatter;
+    use super::{Cell, TableFormatter, push_truncated};
+    use std::borrow::Cow;
+    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn visible_width_ignores_ansi() {
@@ -411,10 +568,51 @@ mod tests {
 
     #[test]
     fn format_timestamp_reuses_same_minute() {
-        let formatter =
+        let mut formatter =
             TableFormatter::new(false, [super::super::column_config::ColumnKey::Name; 6], 0);
-        let first = formatter.format_timestamp(1_700_000_000);
+        let first = formatter.format_timestamp(1_700_000_000).to_string();
         assert_eq!(first, formatter.format_timestamp(1_700_000_000));
         assert_eq!(first, formatter.format_timestamp(1_700_000_030));
+        assert_eq!(formatter.format_timestamp(0), "-");
+    }
+
+    #[test]
+    fn permission_cells_are_octal_digits() {
+        let cell = Cell::Permissions(0o040755);
+        assert_eq!(cell.text(false), "d755");
+        assert_eq!(
+            cell.text(true),
+            "\u{1b}[34md\u{1b}[0m\u{1b}[36m7\u{1b}[0m\u{1b}[33m5\u{1b}[0m\u{1b}[31m5\u{1b}[0m"
+        );
+        assert_eq!(Cell::Permissions(0o120777).text(false), "l777");
+        assert_eq!(Cell::Permissions(0o100644).text(false), "-644");
+        assert_eq!(
+            Cell::Permissions(0o100754).text(true),
+            "\u{1b}[90m-\u{1b}[0m\u{1b}[36m7\u{1b}[0m\u{1b}[33m5\u{1b}[0m\u{1b}[31m4\u{1b}[0m"
+        );
+    }
+
+    #[test]
+    fn truncated_cells_match_truncate_cell() {
+        let name = Cell::Name {
+            icon: Some((Some("36"), "\u{f07b}")),
+            name: Cow::Borrowed("日本語filename"),
+            is_dir: true,
+            codes: Some("34;1"),
+            target: Some("somewhere"),
+        };
+        for cell in [&name, &Cell::Permissions(0o100644)] {
+            for colour in [false, true] {
+                let text = cell.text(colour);
+                let width = cell.width(colour);
+                for max in 0..width {
+                    let mut out = String::new();
+                    let truncated_width = push_truncated(&mut out, cell, colour, max);
+                    assert_eq!(out, TableFormatter::truncate_cell(&text, max));
+                    assert_eq!(truncated_width, TableFormatter::visible_width(&out));
+                }
+            }
+        }
+        assert_eq!(name.width(true), name.text(false).width());
     }
 }

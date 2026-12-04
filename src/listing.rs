@@ -201,7 +201,7 @@ mod tests {
         fs::write(dir.join(".hidden"), "").unwrap();
 
         let mut args = args_for(&dir);
-        let mut names: Vec<String> = collect_entries(&args.directories[0], &args)
+        let names: Vec<String> = collect_entries(&args.directories[0], &args)
             .unwrap()
             .into_iter()
             .map(|entry| entry.name.to_string_lossy().into_owned())
