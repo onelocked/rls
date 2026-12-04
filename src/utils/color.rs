@@ -171,9 +171,18 @@ fn format_octal_permissions(mode: u32) -> String {
     };
 
     let perms = mode & 0o777;
-    let user = ((perms >> 6) & 0o7).to_string().color(PALETTE.permission_read).to_string();
-    let group = ((perms >> 3) & 0o7).to_string().color(PALETTE.permission_write).to_string();
-    let other = (perms & 0o7).to_string().color(PALETTE.permission_exec).to_string();
+    let user = ((perms >> 6) & 0o7)
+        .to_string()
+        .color(PALETTE.permission_read)
+        .to_string();
+    let group = ((perms >> 3) & 0o7)
+        .to_string()
+        .color(PALETTE.permission_write)
+        .to_string();
+    let other = (perms & 0o7)
+        .to_string()
+        .color(PALETTE.permission_exec)
+        .to_string();
 
     format!("{}{}{}{}", file_type, user, group, other)
 }
