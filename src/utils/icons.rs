@@ -1,4 +1,3 @@
-use crate::utils::color::{FileKind, colorize_icon_as};
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -159,14 +158,6 @@ fn special_file_icon(filename: &str) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-pub fn format_with_icon_as(path: &Path, kind: FileKind, name: String, show_icons: bool) -> String {
-    if !show_icons {
-        return name;
-    }
-    let icon = get_icon_as(path, kind == FileKind::Directory);
-    format!("{} {}", colorize_icon_as(icon, kind), name)
 }
 
 #[cfg(test)]

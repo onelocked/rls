@@ -1,19 +1,12 @@
 use super::column_config::ColumnKey;
 use super::render_entry_name;
 use crate::entry::{Entry, EntryMetadata};
-use crate::utils::color::{self, *};
-use colored::*;
+use crate::utils::color::{self, PALETTE, RESET, colorize_permissions, size_text};
 use std::borrow::Cow;
 use std::cell::{Cell as MinuteCell, RefCell};
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-static USER_CACHE: LazyLock<Mutex<HashMap<u32, Arc<str>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static GROUP_CACHE: LazyLock<Mutex<HashMap<u32, Arc<str>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct Cell {
     text: String,
@@ -26,6 +19,8 @@ pub struct TableFormatter {
     last_text: RefCell<Option<String>>,
     columns: [ColumnKey; 6],
     column_count: usize,
+    users: HashMap<u32, String>,
+    groups: HashMap<u32, String>,
 }
 
 impl TableFormatter {
@@ -36,6 +31,8 @@ impl TableFormatter {
             last_minute: MinuteCell::new(u64::MAX),
             last_text: RefCell::new(None),
             column_count,
+            users: HashMap::new(),
+            groups: HashMap::new(),
         }
     }
 
@@ -81,74 +78,39 @@ impl TableFormatter {
         width
     }
 
-    fn get_border_color() -> Color {
-        Color::BrightBlack
-    }
-
-    fn get_header_color() -> Color {
-        color::directory_color()
-    }
-
-    fn create_separator(widths: &[usize], border_color: &Color) -> String {
-        let mut separator = String::new();
-        separator.push('├');
-        for (i, &width) in widths.iter().enumerate() {
-            separator.push_str(&"─".repeat(width + Self::PADDING * 2));
-            if i < widths.len() - 1 {
-                separator.push('┼');
-            }
-        }
-        separator.push('┤');
-        separator.color(border_color.clone()).to_string()
-    }
-
-    fn push_header(
-        headers: &[String],
-        widths: &[usize],
-        header_color: &Color,
-        colored_pipe: &str,
-        out: &mut String,
-    ) {
+    fn push_header(headers: &[String], widths: &[usize], colored_pipe: &str, out: &mut String) {
         out.push_str(colored_pipe);
         for (width, title) in widths.iter().zip(headers.iter()) {
             let title = Self::truncate_cell(title, *width);
             out.push(' ');
-            out.push_str(
-                &format!("{:width$}", title, width = width)
-                    .color(header_color.clone())
-                    .bold()
-                    .to_string(),
-            );
+            let styled = color::push_style(out, Some(PALETTE.header));
+            out.push_str(&title);
+            out.extend(std::iter::repeat_n(
+                ' ',
+                width.saturating_sub(Self::visible_width(&title)),
+            ));
+            if styled {
+                out.push_str(RESET);
+            }
             out.push(' ');
             out.push_str(colored_pipe);
         }
         out.push('\n');
     }
 
-    fn create_top_border(widths: &[usize], border_color: &Color) -> String {
-        let mut border = String::new();
-        border.push('┌');
+    fn push_border(out: &mut String, left: char, join: char, right: char, widths: &[usize]) {
+        let styled = color::push_style(out, Some(PALETTE.border));
+        out.push(left);
         for (i, &width) in widths.iter().enumerate() {
-            border.push_str(&"─".repeat(width + Self::PADDING * 2));
+            out.extend(std::iter::repeat_n('─', width + Self::PADDING * 2));
             if i < widths.len() - 1 {
-                border.push('┬');
+                out.push(join);
             }
         }
-        border.push('┐');
-        border.color(border_color.clone()).to_string()
-    }
-
-    fn create_bottom_border(widths: &[usize], border_color: &Color) -> String {
-        let mut border = String::new();
-        border.push('└');
-        for (i, &width) in widths.iter().enumerate() {
-            border.push_str(&"─".repeat(width + Self::PADDING * 2));
-            if i < widths.len() - 1 {
-                border.push('┴');
-            }
+        out.push(right);
+        if styled {
+            out.push_str(RESET);
         }
-        border.push('┘');
-        border.color(border_color.clone()).to_string()
     }
 
     fn create_row(
@@ -261,31 +223,36 @@ impl TableFormatter {
         (rc == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
     }
 
-    fn render_column(&self, entry: &Entry, metadata: &EntryMetadata, column: &ColumnKey) -> String {
+    fn paint(codes: &'static str, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + RESET.len() + 8);
+        color::push_painted(&mut out, Some(codes), text);
+        out
+    }
+
+    fn render_column(
+        &mut self,
+        entry: &Entry,
+        metadata: &EntryMetadata,
+        column: &ColumnKey,
+    ) -> String {
         match column {
             ColumnKey::Permissions => colorize_permissions(metadata.permissions),
-            ColumnKey::Size => {
-                if color::is_no_color() {
-                    color::size_text(metadata.size)
-                } else {
-                    colorize_size(metadata.size).to_string()
-                }
+            ColumnKey::Size => Self::paint(PALETTE.size, &size_text(metadata.size)),
+            ColumnKey::Modified => {
+                Self::paint(PALETTE.date, &self.format_timestamp(metadata.modified))
             }
-            ColumnKey::Modified => self.format_timestamp(metadata.modified),
-            ColumnKey::User => {
-                if color::is_no_color() {
-                    lookup_user(metadata.uid).to_string()
-                } else {
-                    colorize_user(&lookup_user(metadata.uid)).to_string()
-                }
-            }
-            ColumnKey::Group => {
-                if color::is_no_color() {
-                    lookup_group(metadata.gid).to_string()
-                } else {
-                    colorize_group(&lookup_group(metadata.gid)).to_string()
-                }
-            }
+            ColumnKey::User => Self::paint(
+                PALETTE.user,
+                self.users
+                    .entry(metadata.uid)
+                    .or_insert_with(|| resolve_user(metadata.uid)),
+            ),
+            ColumnKey::Group => Self::paint(
+                PALETTE.group,
+                self.groups
+                    .entry(metadata.gid)
+                    .or_insert_with(|| resolve_group(metadata.gid)),
+            ),
             ColumnKey::Name => render_entry_name(entry, self.show_icons),
         }
     }
@@ -301,22 +268,20 @@ impl TableFormatter {
             }
         }
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        let text = if color::is_no_color() {
-            color::date_text(&time)
-        } else {
-            colorize_date(&time).to_string()
-        };
+        let text = color::date_text(&time);
         self.last_minute.set(minute);
         *self.last_text.borrow_mut() = Some(text.clone());
         text
     }
 
-    pub fn format(&self, files: &[Entry]) -> String {
+    pub fn format(&mut self, files: &[Entry]) -> String {
         if files.is_empty() {
             return String::new();
         }
 
-        let headers: Vec<String> = self.columns[..self.column_count]
+        let columns = self.columns;
+        let columns = &columns[..self.column_count];
+        let headers: Vec<String> = columns
             .iter()
             .map(|column| column.header_label().to_string())
             .collect();
@@ -328,7 +293,7 @@ impl TableFormatter {
 
         for entry in files {
             let mut cells = Vec::with_capacity(self.column_count);
-            for (idx, column) in self.columns[..self.column_count].iter().enumerate() {
+            for (idx, column) in columns.iter().enumerate() {
                 let text = self.render_column(entry, &entry.metadata, column);
                 let width = Self::visible_width(&text);
                 if width > widths[idx] {
@@ -346,13 +311,9 @@ impl TableFormatter {
             }
         }
 
-        let alignments: Vec<bool> = self.columns[..self.column_count]
-            .iter()
-            .map(ColumnKey::align_right)
-            .collect();
-        let border_color = Self::get_border_color();
-        let header_color = Self::get_header_color();
-        let colored_pipe = "│".color(border_color.clone()).to_string();
+        let alignments: Vec<bool> = columns.iter().map(ColumnKey::align_right).collect();
+        let mut colored_pipe = String::new();
+        color::push_painted(&mut colored_pipe, Some(PALETTE.border), "│");
 
         let text_bytes: usize = rows
             .iter()
@@ -362,37 +323,24 @@ impl TableFormatter {
         let mut output = String::with_capacity(
             text_bytes + rows.len() * row_overhead + widths.iter().sum::<usize>() + 64,
         );
-        output.push_str(&Self::create_top_border(&widths, &border_color));
+        Self::push_border(&mut output, '┌', '┬', '┐', &widths);
         output.push('\n');
-        Self::push_header(&headers, &widths, &header_color, &colored_pipe, &mut output);
-        output.push_str(&Self::create_separator(&widths, &border_color));
+        Self::push_header(&headers, &widths, &colored_pipe, &mut output);
+        Self::push_border(&mut output, '├', '┼', '┤', &widths);
         output.push('\n');
 
         for cells in rows {
             Self::create_row(&cells, &widths, &alignments, &colored_pipe, &mut output);
         }
 
-        output.push_str(&Self::create_bottom_border(&widths, &border_color));
+        Self::push_border(&mut output, '└', '┴', '┘', &widths);
         output.push('\n');
 
         output
     }
 }
 
-fn lookup_user(uid: u32) -> Arc<str> {
-    if let Ok(cache) = USER_CACHE.lock() {
-        if let Some(cached) = cache.get(&uid) {
-            return Arc::clone(cached);
-        }
-    }
-    let name = resolve_user(uid);
-    if let Ok(mut cache) = USER_CACHE.lock() {
-        cache.insert(uid, Arc::clone(&name));
-    }
-    name
-}
-
-fn resolve_user(uid: u32) -> Arc<str> {
+fn resolve_user(uid: u32) -> String {
     let mut buf: Vec<libc::c_char> = vec![0; 1024];
     loop {
         let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
@@ -405,27 +353,15 @@ fn resolve_user(uid: u32) -> Arc<str> {
             continue;
         }
         if rc != 0 || result.is_null() {
-            return Arc::from(uid.to_string());
+            return uid.to_string();
         }
+        // SAFETY: `result` is non-null, so `pw_name` points into the live `buf`.
         let name = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) };
-        return Arc::from(name.to_string_lossy().into_owned());
+        return name.to_string_lossy().into_owned();
     }
 }
 
-fn lookup_group(gid: u32) -> Arc<str> {
-    if let Ok(cache) = GROUP_CACHE.lock() {
-        if let Some(cached) = cache.get(&gid) {
-            return Arc::clone(cached);
-        }
-    }
-    let name = resolve_group(gid);
-    if let Ok(mut cache) = GROUP_CACHE.lock() {
-        cache.insert(gid, Arc::clone(&name));
-    }
-    name
-}
-
-fn resolve_group(gid: u32) -> Arc<str> {
+fn resolve_group(gid: u32) -> String {
     let mut buf: Vec<libc::c_char> = vec![0; 1024];
     loop {
         let mut group: libc::group = unsafe { std::mem::zeroed() };
@@ -438,10 +374,11 @@ fn resolve_group(gid: u32) -> Arc<str> {
             continue;
         }
         if rc != 0 || result.is_null() {
-            return Arc::from(gid.to_string());
+            return gid.to_string();
         }
+        // SAFETY: `result` is non-null, so `gr_name` points into the live `buf`.
         let name = unsafe { std::ffi::CStr::from_ptr(group.gr_name) };
-        return Arc::from(name.to_string_lossy().into_owned());
+        return name.to_string_lossy().into_owned();
     }
 }
 

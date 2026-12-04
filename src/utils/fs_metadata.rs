@@ -15,6 +15,20 @@ pub fn from_metadata(metadata: &Metadata) -> EntryMetadata {
     }
 }
 
+pub fn from_stat(stat: &libc::stat) -> EntryMetadata {
+    let mode = stat.st_mode as u32;
+    EntryMetadata {
+        size: stat.st_size as u64,
+        modified: stat.st_mtime.max(0) as u64,
+        is_dir: mode & 0o170000 == 0o040000,
+        is_symlink: mode & 0o170000 == 0o120000,
+        permissions: mode,
+        uid: stat.st_uid as u32,
+        gid: stat.st_gid as u32,
+        link_target: None,
+    }
+}
+
 fn timestamp(value: std::io::Result<std::time::SystemTime>) -> u64 {
     value
         .ok()

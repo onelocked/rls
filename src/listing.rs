@@ -1,12 +1,12 @@
 use crate::args::Args;
 use crate::entry::{Entry, EntryMetadata};
 use crate::formatter::{TableFormatter, column_config::ColumnKey};
-use crate::lister;
+use crate::lister::{self, Dir};
 use crate::sorter::{SortOptions, sort_entries};
 use crate::utils::fs_metadata;
-use std::ffi::OsString;
-use std::fs::DirEntry;
+use std::ffi::{OsStr, OsString};
 use std::io::{Result, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -39,7 +39,7 @@ pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
     } else {
         4
     };
-    let formatter = TableFormatter::new(args.show_icons, DEFAULT_COLUMNS, column_count);
+    let mut formatter = TableFormatter::new(args.show_icons, DEFAULT_COLUMNS, column_count);
     let mut output = formatter.format(&entries);
     if !output.is_empty() {
         output.push('\n');
@@ -68,51 +68,36 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         return Ok(vec![Entry { name, metadata }]);
     }
 
-    let entries = lister::read_dir(directory)?;
+    let dir = lister::read_dir(directory, args.show_hidden)?;
 
-    let candidates: Vec<(OsString, DirEntry)> = entries
-        .into_iter()
-        .filter_map(|entry| candidate(entry, args.show_hidden))
-        .collect();
-
-    let metadata = if candidates.len() < PARALLEL_THRESHOLD {
-        sequential_metadata(&candidates, args.show_hidden)
+    let metadata = if dir.names.len() < PARALLEL_THRESHOLD {
+        sequential_metadata(&dir, directory, args.show_hidden)
     } else {
-        parallel_metadata(&candidates, args.show_hidden)
+        parallel_metadata(&dir, directory, args.show_hidden)
     };
 
-    Ok(candidates
+    Ok(dir
+        .names
         .into_iter()
         .zip(metadata)
-        .filter_map(|((name, _), metadata)| metadata.map(|metadata| Entry { name, metadata }))
+        .filter_map(|(name, metadata)| metadata.map(|metadata| Entry { name, metadata }))
         .collect())
 }
 
-fn candidate(entry: DirEntry, show_hidden: bool) -> Option<(OsString, DirEntry)> {
-    let os_name = entry.file_name();
-    let bytes = os_name.as_bytes();
-    // read_dir never yields these; guard explicit walkers that might.
-    if bytes == b"." || bytes == b".." {
-        return None;
-    }
-    if !show_hidden && bytes.first() == Some(&b'.') {
-        return None;
-    }
-    Some((os_name, entry))
-}
-
 fn sequential_metadata(
-    candidates: &[(OsString, DirEntry)],
+    dir: &Dir,
+    directory: &str,
     show_link_target: bool,
 ) -> Vec<Option<EntryMetadata>> {
-    candidates
+    dir.names
         .iter()
-        .map(|(_, entry)| entry_metadata(entry, show_link_target))
+        .map(|name| entry_metadata(dir, name, directory, show_link_target))
         .collect()
 }
 
 fn parallel_metadata(
-    candidates: &[(OsString, DirEntry)],
+    dir: &Dir,
+    directory: &str,
     show_link_target: bool,
 ) -> Vec<Option<EntryMetadata>> {
     let threads = std::thread::available_parallelism()
@@ -120,16 +105,16 @@ fn parallel_metadata(
         .unwrap_or(1)
         .min(MAX_THREADS);
     if threads == 1 {
-        return sequential_metadata(candidates, show_link_target);
+        return sequential_metadata(dir, directory, show_link_target);
     }
-    let chunk = candidates.len().div_ceil(threads);
-    let mut metadata: Vec<Option<EntryMetadata>> = vec![None; candidates.len()];
+    let chunk = dir.names.len().div_ceil(threads);
+    let mut metadata: Vec<Option<EntryMetadata>> = vec![None; dir.names.len()];
 
     std::thread::scope(|scope| {
-        for (slots, chunk) in metadata.chunks_mut(chunk).zip(candidates.chunks(chunk)) {
+        for (slots, names) in metadata.chunks_mut(chunk).zip(dir.names.chunks(chunk)) {
             scope.spawn(move || {
-                for (slot, (_, entry)) in slots.iter_mut().zip(chunk) {
-                    *slot = entry_metadata(entry, show_link_target);
+                for (slot, name) in slots.iter_mut().zip(names) {
+                    *slot = entry_metadata(dir, name, directory, show_link_target);
                 }
             });
         }
@@ -138,11 +123,32 @@ fn parallel_metadata(
     metadata
 }
 
-fn entry_metadata(entry: &DirEntry, show_link_target: bool) -> Option<EntryMetadata> {
-    let metadata = entry.metadata().ok()?;
-    let mut metadata = fs_metadata::from_metadata(&metadata);
+fn entry_metadata(
+    dir: &Dir,
+    name: &OsStr,
+    directory: &str,
+    show_link_target: bool,
+) -> Option<EntryMetadata> {
+    let bytes = name.as_bytes();
+    // Directory entry names are at most 255 bytes and never contain NUL.
+    let mut path = [0u8; 256];
+    path[..bytes.len()].copy_from_slice(bytes);
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is NUL-terminated and `stat` is writable for the size of a `stat`.
+    let rc = unsafe {
+        libc::fstatat(
+            dir.file.as_raw_fd(),
+            path.as_ptr().cast(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let mut metadata = fs_metadata::from_stat(&stat);
     if show_link_target && metadata.is_symlink {
-        metadata.link_target = read_link_target(&entry.path());
+        metadata.link_target = read_link_target(&Path::new(directory).join(name));
     }
     Some(metadata)
 }
@@ -195,7 +201,7 @@ mod tests {
         fs::write(dir.join(".hidden"), "").unwrap();
 
         let mut args = args_for(&dir);
-        let names: Vec<String> = collect_entries(&args.directories[0], &args)
+        let mut names: Vec<String> = collect_entries(&args.directories[0], &args)
             .unwrap()
             .into_iter()
             .map(|entry| entry.name.to_string_lossy().into_owned())

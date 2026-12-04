@@ -1,5 +1,6 @@
 use crate::entry::Entry;
 use std::cmp::Ordering;
+use std::os::unix::ffi::OsStrExt;
 
 #[derive(Clone, Copy, Default)]
 pub struct SortOptions {
@@ -20,13 +21,13 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
 
     if options.case_sensitive || !any_foldable {
         entries.sort_unstable_by(|a, b| {
-            let na = a.name.to_string_lossy();
-            let nb = b.name.to_string_lossy();
+            let na = a.name.as_bytes();
+            let nb = b.name.as_bytes();
             group_cmp(a, b, options.dirs_first).then_with(|| {
                 if options.natural {
-                    natural_cmp(&na, &nb)
+                    natural_cmp(na, nb)
                 } else {
-                    na.cmp(&nb)
+                    na.cmp(nb)
                 }
             })
         });
@@ -47,12 +48,12 @@ pub fn sort_entries(entries: &mut Vec<Entry>, options: SortOptions) {
             group_cmp(a, b, options.dirs_first)
                 .then_with(|| {
                     if options.natural {
-                        natural_cmp(ka, kb)
+                        natural_cmp(ka.as_bytes(), kb.as_bytes())
                     } else {
                         ka.cmp(kb)
                     }
                 })
-                .then_with(|| na.cmp(&nb))
+                .then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
         });
         entries.extend(keyed.into_iter().map(|(_, entry)| entry));
     }
@@ -74,8 +75,7 @@ fn group_cmp(a: &Entry, b: &Entry, dirs_first: bool) -> Ordering {
     }
 }
 
-pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
+pub(crate) fn natural_cmp(a: &[u8], b: &[u8]) -> Ordering {
     let (mut i, mut j) = (0, 0);
 
     while i < a.len() && j < b.len() {
@@ -132,6 +132,10 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    fn natural_cmp(a: &str, b: &str) -> Ordering {
+        super::natural_cmp(a.as_bytes(), b.as_bytes())
     }
 
     fn names(entries: &[Entry]) -> Vec<String> {
