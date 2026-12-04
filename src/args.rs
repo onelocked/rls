@@ -20,10 +20,10 @@ pub enum ParseOutcome {
 const HELP: &str = concat!(
     "Usage: ",
     env!("CARGO_PKG_NAME"),
-    " [OPTIONS] [DIRECTORY]...\n",
+    " [OPTIONS] [PATH]...\n",
     "\n",
     "Arguments:\n",
-    "  [DIRECTORY]...  The directories or files to list [default: .]\n",
+    "  [PATH]...       The directories or files to list [default: .]\n",
     "\n",
     "Options:\n",
     "  -a, --show-hidden              Show dotfiles, symlink targets, user and group columns\n",
