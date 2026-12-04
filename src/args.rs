@@ -26,15 +26,11 @@ const HELP: &str = concat!(
     "  [DIRECTORY]...  The directories or files to list [default: .]\n",
     "\n",
     "Options:\n",
-    "      --show-hidden              Show dotfiles, symlink targets, user and group columns\n",
+    "  -a, --show-hidden              Show dotfiles, symlink targets, user and group columns\n",
     "      --no-color                 Disable colored output\n",
-    "      --icons                    Show icons\n",
     "      --no-icons                 Hide icons\n",
-    "      --sort-dirs-first          List directories before files\n",
     "      --no-sort-dirs-first       Do not group directories first\n",
-    "      --sort-case-sensitive      Sort names case-sensitively\n",
     "      --no-sort-case-sensitive   Sort names case-insensitively\n",
-    "      --sort-natural             Sort numeric runs naturally\n",
     "      --no-sort-natural          Sort names byte-wise\n",
     "  -h, --help                     Print help\n",
     "  -V, --version                  Print version\n",
@@ -75,11 +71,11 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
     let mut directories = Vec::new();
     let mut positional_only = false;
     let mut no_color = false;
-    let mut icons: Option<bool> = None;
+    let mut show_icons = crate::utils::tty::stdout_is_terminal();
     let mut show_hidden = false;
-    let mut sort_dirs_first: Option<bool> = None;
-    let mut sort_case_sensitive: Option<bool> = None;
-    let mut sort_natural: Option<bool> = None;
+    let mut sort_dirs_first = true;
+    let mut sort_case_sensitive = true;
+    let mut sort_natural = true;
 
     for arg in args {
         let text = arg.to_string_lossy();
@@ -94,15 +90,11 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
         if let Some(long) = text.strip_prefix("--") {
             match long {
                 "no-color" => no_color = true,
-                "icons" => icons = Some(true),
-                "no-icons" => icons = Some(false),
+                "no-icons" => show_icons = false,
                 "show-hidden" => show_hidden = true,
-                "sort-dirs-first" => sort_dirs_first = Some(true),
-                "no-sort-dirs-first" => sort_dirs_first = Some(false),
-                "sort-case-sensitive" => sort_case_sensitive = Some(true),
-                "no-sort-case-sensitive" => sort_case_sensitive = Some(false),
-                "sort-natural" => sort_natural = Some(true),
-                "no-sort-natural" => sort_natural = Some(false),
+                "no-sort-dirs-first" => sort_dirs_first = false,
+                "no-sort-case-sensitive" => sort_case_sensitive = false,
+                "no-sort-natural" => sort_natural = false,
                 "help" => return ParseOutcome::Help,
                 "version" => return ParseOutcome::Version,
                 _ => return ParseOutcome::Unexpected(text.to_string()),
@@ -111,6 +103,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
         }
         for short in text[1..].chars() {
             match short {
+                'a' => show_hidden = true,
                 'h' => return ParseOutcome::Help,
                 'V' => return ParseOutcome::Version,
                 _ => return ParseOutcome::Unexpected(text.to_string()),
@@ -124,12 +117,12 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
 
     ParseOutcome::Run(Args {
         directories,
-        show_icons: icons.unwrap_or_else(crate::utils::tty::stdout_is_terminal),
+        show_icons,
         no_color,
         show_hidden,
-        sort_dirs_first: sort_dirs_first.unwrap_or(true),
-        sort_case_sensitive: sort_case_sensitive.unwrap_or(true),
-        sort_natural: sort_natural.unwrap_or(true),
+        sort_dirs_first,
+        sort_case_sensitive,
+        sort_natural,
     })
 }
 
@@ -154,20 +147,24 @@ mod tests {
         assert_eq!(args.directories, ["."]);
         assert!(!args.no_color);
         assert!(!args.show_hidden);
+        assert!(args.sort_dirs_first);
+        assert!(args.sort_case_sensitive);
+        assert!(args.sort_natural);
     }
 
     #[test]
-    fn flag_pairs_are_last_wins() {
-        assert!(!run(&["--icons", "--no-icons"]).show_icons);
-        assert!(run(&["--no-icons", "--icons"]).show_icons);
-        assert!(run(&["--no-sort-natural", "--sort-natural"]).sort_natural);
-        assert!(!run(&["--sort-natural", "--no-sort-natural"]).sort_natural);
+    fn negative_flags_disable_defaults() {
+        assert!(!run(&["--no-sort-dirs-first"]).sort_dirs_first);
+        assert!(!run(&["--no-sort-case-sensitive"]).sort_case_sensitive);
+        assert!(!run(&["--no-sort-natural"]).sort_natural);
+        assert!(!run(&["--no-icons"]).show_icons);
     }
 
     #[test]
     fn show_hidden_is_opt_in() {
         assert!(!run(&[]).show_hidden);
         assert!(run(&["--show-hidden"]).show_hidden);
+        assert!(run(&["-a"]).show_hidden);
     }
 
     #[test]
