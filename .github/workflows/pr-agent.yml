@@ -1,0 +1,31 @@
+---
+name: PR Agent
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  pr_agent_job:
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      github.event.issue.pull_request &&
+      github.event.comment.user.login == github.repository_owner &&
+      startsWith(github.event.comment.body, '/review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: PR Agent action step
+        uses: the-pr-agent/pr-agent@main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          CONFIG__MODEL: ${{ secrets.PR_AGENT_MODEL }}
+          CONFIG__FALLBACK_MODELS: '[]'
+          CONFIG__AI_TIMEOUT: '3600'
+          PR_CODE_SUGGESTIONS__COMMITTABLE_CODE_SUGGESTIONS: 'true'
+          LITELLM__ADD_SESSION_ID_TO_REQUESTS: 'true'
+          CONFIG__REASONING_EFFORT: high
+          CONFIG__ADDITIONAL_REASONING_EFFORT_MODELS: '["${{ secrets.PR_AGENT_MODEL }}"]'
