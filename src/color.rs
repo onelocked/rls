@@ -1,4 +1,5 @@
 use crate::entry::EntryMetadata;
+use crate::git::GitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static NO_COLOR: AtomicBool = AtomicBool::new(false);
@@ -28,6 +29,12 @@ pub(crate) struct Palette {
     pub(crate) permission_write: &'static str,
     pub(crate) permission_exec: &'static str,
     pub(crate) permission_none: &'static str,
+    pub(crate) git_modified: &'static str,
+    pub(crate) git_added: &'static str,
+    pub(crate) git_deleted: &'static str,
+    pub(crate) git_renamed: &'static str,
+    pub(crate) git_untracked: &'static str,
+    pub(crate) git_conflicted: &'static str,
 }
 
 pub(crate) const PALETTE: Palette = Palette {
@@ -46,6 +53,12 @@ pub(crate) const PALETTE: Palette = Palette {
     permission_write: "33",
     permission_exec: "31",
     permission_none: "90",
+    git_modified: "33",
+    git_added: "32",
+    git_deleted: "31",
+    git_renamed: "36",
+    git_untracked: "35",
+    git_conflicted: "31;1",
 };
 
 pub(crate) const RESET: &str = "\u{1b}[0m";
@@ -98,6 +111,19 @@ impl FileKind {
             FileKind::Symlink => Some(PALETTE.symlink),
             FileKind::Executable => Some(PALETTE.executable),
             FileKind::File => None,
+        }
+    }
+}
+
+impl GitStatus {
+    pub(crate) fn style(self) -> &'static str {
+        match self {
+            GitStatus::Modified => PALETTE.git_modified,
+            GitStatus::Added => PALETTE.git_added,
+            GitStatus::Deleted => PALETTE.git_deleted,
+            GitStatus::Renamed => PALETTE.git_renamed,
+            GitStatus::Untracked => PALETTE.git_untracked,
+            GitStatus::Conflicted => PALETTE.git_conflicted,
         }
     }
 }

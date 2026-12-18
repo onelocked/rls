@@ -1,7 +1,8 @@
 use super::column_config::ColumnKey;
 use crate::color::{self, FileKind, PALETTE, RESET, Run, permission_runs, push_size_text};
 use crate::entry::{Entry, EntryMetadata};
-use crate::icons::get_icon_as;
+use crate::git::GitStatus;
+use crate::icons::{get_icon_as, git_icon};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,6 +16,7 @@ enum Cell<'a> {
         name: Cow<'a, str>,
         is_dir: bool,
         codes: Option<&'static str>,
+        git: Option<GitStatus>,
         target: Option<&'a str>,
     },
     Painted(&'static str, &'a str),
@@ -22,13 +24,14 @@ enum Cell<'a> {
 }
 
 impl Cell<'_> {
-    fn runs(&self) -> impl Iterator<Item = Run<'_>> {
-        let runs: [Option<Run>; 6] = match self {
+    fn runs_array(&self) -> [Option<Run<'_>>; 8] {
+        match self {
             Cell::Name {
                 icon,
                 name,
                 is_dir,
                 codes,
+                git,
                 target,
             } => [
                 icon.map(|(codes, icon)| Run { codes, text: icon }),
@@ -52,6 +55,14 @@ impl Cell<'_> {
                     codes: None,
                     text: target,
                 }),
+                git.map(|_| Run {
+                    codes: None,
+                    text: " ",
+                }),
+                git.map(|status| Run {
+                    codes: Some(status.style()),
+                    text: git_icon(status),
+                }),
             ],
             Cell::Painted(codes, text) => [
                 Some(Run {
@@ -63,13 +74,27 @@ impl Cell<'_> {
                 None,
                 None,
                 None,
+                None,
+                None,
             ],
             Cell::Permissions(mode) => {
                 let [kind, user, group, other] = permission_runs(*mode);
-                [Some(kind), Some(user), Some(group), Some(other), None, None]
+                [
+                    Some(kind),
+                    Some(user),
+                    Some(group),
+                    Some(other),
+                    None,
+                    None,
+                    None,
+                    None,
+                ]
             }
-        };
-        runs.into_iter().flatten()
+        }
+    }
+
+    fn runs(&self) -> impl Iterator<Item = Run<'_>> {
+        self.runs_array().into_iter().flatten()
     }
 
     fn has_escape(&self) -> bool {
@@ -160,6 +185,25 @@ fn push_truncated(out: &mut String, cell: &Cell<'_>, colour: bool, max: usize) -
         out.push_str(RESET);
     }
     kept + 1
+}
+
+/// Pushes a Name cell with its git icon flush with the right edge of a `width`-wide cell.
+fn push_right_aligned_git(out: &mut String, cell: &Cell<'_>, colour: bool, width: usize) -> bool {
+    let Cell::Name { git: Some(_), .. } = cell else {
+        return false;
+    };
+    let [icon, icon_space, name, slash, arrow, target, git_space, git_icon_run] = cell.runs_array();
+    let prefix = [icon, icon_space, name, slash, arrow, target];
+    let suffix = [git_space, git_icon_run];
+    let prefix_width: usize = prefix.iter().flatten().map(|run| run.text.width()).sum();
+    let suffix_width: usize = suffix.iter().flatten().map(|run| run.text.width()).sum();
+    push_runs(out, prefix.into_iter().flatten(), colour);
+    out.extend(std::iter::repeat_n(
+        ' ',
+        width.saturating_sub(prefix_width + suffix_width),
+    ));
+    push_runs(out, suffix.into_iter().flatten(), colour);
+    true
 }
 
 pub struct TableFormatter {
@@ -389,6 +433,7 @@ impl TableFormatter {
                     name,
                     is_dir,
                     codes: kind.style(),
+                    git: entry.git_status.filter(|_| self.show_icons),
                     target: metadata.link_target.as_deref(),
                 }
             }
@@ -476,6 +521,8 @@ impl TableFormatter {
                 } else if alignments[idx] {
                     output.extend(std::iter::repeat_n(' ', width - cell_width));
                     push_runs(&mut output, cell.runs(), colour);
+                    0
+                } else if push_right_aligned_git(&mut output, &cell, colour, width) {
                     0
                 } else {
                     push_runs(&mut output, cell.runs(), colour);
@@ -593,12 +640,68 @@ mod tests {
     }
 
     #[test]
+    fn git_status_icon_follows_the_name() {
+        use crate::git::GitStatus;
+        let cell = Cell::Name {
+            icon: None,
+            name: Cow::Borrowed("a"),
+            is_dir: false,
+            codes: None,
+            git: Some(GitStatus::Modified),
+            target: None,
+        };
+        assert_eq!(cell.text(false), "a \u{f044}");
+        assert_eq!(cell.text(true), "a \u{1b}[33m\u{f044}\u{1b}[0m");
+    }
+
+    #[test]
+    fn git_icons_are_right_aligned_in_the_name_column() {
+        use crate::entry::{Entry, EntryMetadata};
+        use crate::git::GitStatus;
+        use crate::formatter::column_config::ColumnKey;
+
+        fn strip_ansi(input: &str) -> String {
+            let mut out = String::new();
+            let mut chars = input.chars();
+            while let Some(c) = chars.next() {
+                if c != '\u{1b}' {
+                    out.push(c);
+                    continue;
+                }
+                if chars.next() == Some('[') {
+                    for c in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        let entry = |name: &str, git_status| Entry {
+            name: name.into(),
+            metadata: EntryMetadata::default(),
+            git_status,
+        };
+        let mut formatter = TableFormatter::new(true, [ColumnKey::Name; 6], 1);
+        let output = formatter.format(&[
+            entry("a", Some(GitStatus::Modified)),
+            entry("longname", Some(GitStatus::Added)),
+        ]);
+        let plain = strip_ansi(&output);
+        assert!(plain.contains("│ \u{f016} a        \u{f044} │"), "{plain}");
+        assert!(plain.contains("│ \u{f016} longname \u{f067} │"), "{plain}");
+    }
+
+    #[test]
     fn truncated_cells_match_truncate_cell() {
         let name = Cell::Name {
             icon: Some((Some("36"), "\u{f07b}")),
             name: Cow::Borrowed("日本語filename"),
             is_dir: true,
             codes: Some("34;1"),
+            git: None,
             target: Some("somewhere"),
         };
         for cell in [&name, &Cell::Permissions(0o100644)] {

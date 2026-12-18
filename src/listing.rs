@@ -1,6 +1,7 @@
 use crate::args::Args;
 use crate::entry::{Entry, EntryMetadata};
 use crate::formatter::{TableFormatter, column_config::ColumnKey};
+use crate::git;
 use crate::lister::{self, Dir};
 use crate::metadata;
 use crate::sorter::{SortOptions, sort_entries};
@@ -24,6 +25,13 @@ const DEFAULT_COLUMNS: [ColumnKey; 6] = [
 
 pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
     let mut entries = collect_entries(directory, args)?;
+    if args.show_icons && args.show_git && !entries.is_empty() {
+        if let Some(statuses) = git::statuses_for(listing_context(directory)) {
+            for entry in &mut entries {
+                entry.git_status = statuses.get(&entry.name);
+            }
+        }
+    }
 
     sort_entries(
         &mut entries,
@@ -49,6 +57,20 @@ pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
     Ok(())
 }
 
+fn listing_context(directory: &str) -> &Path {
+    let path = Path::new(directory);
+    if path
+        .symlink_metadata()
+        .is_ok_and(|metadata| !metadata.is_dir())
+    {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    } else {
+        path
+    }
+}
+
 fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
     let path = Path::new(directory);
 
@@ -65,7 +87,11 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         if args.show_hidden && metadata.is_symlink {
             metadata.link_target = read_link_target(path);
         }
-        return Ok(vec![Entry { name, metadata }]);
+        return Ok(vec![Entry {
+            name,
+            metadata,
+            git_status: None,
+        }]);
     }
 
     let dir = lister::read_dir(directory, args.show_hidden)?;
@@ -80,7 +106,13 @@ fn collect_entries(directory: &str, args: &Args) -> Result<Vec<Entry>> {
         .names
         .into_iter()
         .zip(metadata)
-        .filter_map(|(name, metadata)| metadata.map(|metadata| Entry { name, metadata }))
+        .filter_map(|(name, metadata)| {
+            metadata.map(|metadata| Entry {
+                name,
+                metadata,
+                git_status: None,
+            })
+        })
         .collect())
 }
 
@@ -170,6 +202,7 @@ mod tests {
             show_icons: false,
             no_color: true,
             show_hidden: false,
+            show_git: false,
             sort_dirs_first: false,
             sort_case_sensitive: true,
             sort_natural: true,

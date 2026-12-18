@@ -3,6 +3,7 @@ use std::ffi::OsString;
 pub struct Args {
     pub directories: Vec<String>,
     pub show_icons: bool,
+    pub show_git: bool,
     pub no_color: bool,
     pub show_hidden: bool,
     pub sort_dirs_first: bool,
@@ -29,6 +30,7 @@ const HELP: &str = concat!(
     "  -a, --show-hidden              Show dotfiles, symlink targets, user and group columns\n",
     "      --no-color                 Disable colored output\n",
     "      --no-icons                 Hide icons\n",
+    "      --git                      Show git status icons\n",
     "      --no-sort-dirs-first       Do not group directories first\n",
     "      --no-sort-case-sensitive   Sort names case-insensitively\n",
     "      --no-sort-natural          Sort names byte-wise\n",
@@ -72,6 +74,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
     let mut positional_only = false;
     let mut no_color = false;
     let mut show_icons = crate::tty::stdout_is_terminal();
+    let mut show_git = false;
     let mut show_hidden = false;
     let mut sort_dirs_first = true;
     let mut sort_case_sensitive = true;
@@ -91,6 +94,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
             match long {
                 "no-color" => no_color = true,
                 "no-icons" => show_icons = false,
+                "git" => show_git = true,
                 "show-hidden" => show_hidden = true,
                 "no-sort-dirs-first" => sort_dirs_first = false,
                 "no-sort-case-sensitive" => sort_case_sensitive = false,
@@ -118,6 +122,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
     ParseOutcome::Run(Args {
         directories,
         show_icons,
+        show_git,
         no_color,
         show_hidden,
         sort_dirs_first,
@@ -145,6 +150,7 @@ mod tests {
     fn defaults_to_current_directory() {
         let args = run(&[]);
         assert_eq!(args.directories, ["."]);
+        assert!(!args.show_git);
         assert!(!args.no_color);
         assert!(!args.show_hidden);
         assert!(args.sort_dirs_first);
@@ -158,6 +164,12 @@ mod tests {
         assert!(!run(&["--no-sort-case-sensitive"]).sort_case_sensitive);
         assert!(!run(&["--no-sort-natural"]).sort_natural);
         assert!(!run(&["--no-icons"]).show_icons);
+    }
+
+    #[test]
+    fn git_is_opt_in() {
+        assert!(!run(&[]).show_git);
+        assert!(run(&["--git"]).show_git);
     }
 
     #[test]

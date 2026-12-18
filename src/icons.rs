@@ -1,3 +1,4 @@
+use crate::git::GitStatus;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -108,6 +109,17 @@ fn extension_icon(ext: &str) -> &'static str {
         "vbox" | "vmdk" | "vdi" | "ova" | "ovf" => "\u{f108}",
         "nix" | "nix-shell" => "\u{f313}",
         _ => DEFAULT_ICON,
+    }
+}
+
+pub fn git_icon(status: GitStatus) -> &'static str {
+    match status {
+        GitStatus::Conflicted => "\u{f0158}",
+        GitStatus::Modified => "\u{f459}",
+        GitStatus::Added => "\u{f0fe}",
+        GitStatus::Deleted => "\u{f458}",
+        GitStatus::Renamed => "\u{f45a}",
+        GitStatus::Untracked => "\u{f474}",
     }
 }
 
