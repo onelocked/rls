@@ -36,13 +36,25 @@ pub fn statuses_for(directory: &Path) -> Option<Statuses> {
     let abs = std::fs::canonicalize(directory).ok()?;
     let root = abs.ancestors().find(|dir| dir.join(".git").exists())?;
     let prefix = abs.strip_prefix(root).ok()?.as_os_str().as_bytes();
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "core.fsmonitor=false"])
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
-        .args(["status", "--porcelain=v1", "-z"])
-        .output()
-        .ok()?;
+        .args(["status", "--porcelain=v1", "-z"]);
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+    ] {
+        command.env_remove(var);
+    }
+    let output = command.output().ok()?;
     output
         .status
         .success()
@@ -65,6 +77,12 @@ fn parse(output: &[u8], prefix: &[u8]) -> Statuses {
         let Some(status) = status_from_xy(x, y) else {
             continue;
         };
+        if let Some(dir) = path.strip_suffix(b"/")
+            && (prefix == dir || (prefix.starts_with(dir) && prefix.get(dir.len()) == Some(&b'/')))
+        {
+            whole_dir = Some(whole_dir.map_or(status, |current: GitStatus| current.max(status)));
+            continue;
+        }
         let rel = if prefix.is_empty() {
             path
         } else {
@@ -140,6 +158,14 @@ mod tests {
     fn untracked_directory_marks_its_children() {
         let statuses = parse(b"?? node_modules/\0", b"node_modules");
         assert_eq!(get(&statuses, "a.js"), Some(GitStatus::Untracked));
+    }
+
+    #[test]
+    fn nested_untracked_directory_marks_descendants() {
+        let statuses = parse(b"?? node_modules/\0", b"node_modules/pkg");
+        assert_eq!(get(&statuses, "a.js"), Some(GitStatus::Untracked));
+        let sibling = parse(b"?? node_modules/\0", b"node_modules2");
+        assert_eq!(get(&sibling, "a.js"), None);
     }
 
     #[test]

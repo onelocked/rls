@@ -238,8 +238,16 @@ fn push_right_aligned_git(out: &mut String, cell: &Cell<'_>, colour: bool, width
     ] = cell.runs_array();
     let prefix = [icon, icon_space, name, slash, arrow, target];
     let suffix = [git_space, git_icon_run];
-    let prefix_width: usize = prefix.iter().flatten().map(|run| run.text.width()).sum();
-    let suffix_width: usize = suffix.iter().flatten().map(|run| run.text.width()).sum();
+    let prefix_width: usize = prefix
+        .iter()
+        .flatten()
+        .map(|run| TableFormatter::visible_width(run.text))
+        .sum();
+    let suffix_width: usize = suffix
+        .iter()
+        .flatten()
+        .map(|run| TableFormatter::visible_width(run.text))
+        .sum();
     push_runs(out, prefix.into_iter().flatten(), colour);
     out.extend(std::iter::repeat_n(
         ' ',
@@ -695,6 +703,26 @@ mod tests {
         assert!(
             plain.contains(&format!("│ {file_icon} longname {added} │")),
             "{plain}"
+        );
+    }
+
+    #[test]
+    fn git_icon_alignment_ignores_escapes_in_names() {
+        use crate::entry::{Entry, EntryMetadata};
+        use crate::formatter::column_config::ColumnKey;
+        use crate::git::GitStatus;
+
+        let entry = |name: &str| Entry {
+            name: name.into(),
+            metadata: EntryMetadata::default(),
+            git_status: Some(GitStatus::Modified),
+        };
+        let mut formatter = TableFormatter::new(true, [ColumnKey::Name; 6], 1);
+        let output = formatter.format(&[entry("longname"), entry("a\u{1b}[31mb")]);
+        let widths: Vec<usize> = output.lines().map(TableFormatter::visible_width).collect();
+        assert!(
+            widths.windows(2).all(|pair| pair[0] == pair[1]),
+            "{output:?}"
         );
     }
 
