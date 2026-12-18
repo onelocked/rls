@@ -127,6 +127,7 @@ mod tests {
     fn entry(path: &str, is_dir: bool) -> Entry {
         Entry {
             name: path.to_string().into(),
+            git_status: None,
             metadata: crate::entry::EntryMetadata {
                 is_dir,
                 ..Default::default()

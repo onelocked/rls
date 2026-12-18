@@ -2,6 +2,7 @@ mod args;
 mod color;
 mod entry;
 mod formatter;
+mod git;
 mod icons;
 mod lister;
 mod listing;

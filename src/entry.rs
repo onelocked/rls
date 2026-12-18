@@ -1,9 +1,11 @@
+use crate::git::GitStatus;
 use std::ffi::OsString;
 
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
     pub name: OsString,
     pub metadata: EntryMetadata,
+    pub git_status: Option<GitStatus>,
 }
 
 #[derive(Clone, Debug, Default)]
