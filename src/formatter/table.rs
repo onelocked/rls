@@ -122,6 +122,40 @@ fn open_style(out: &mut String, codes: &str) {
     out.push('m');
 }
 
+/// Consumes the characters of an escape sequence after `ESC`, feeding them to `emit`.
+fn consume_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    mut emit: impl FnMut(char),
+) {
+    match chars.peek().copied() {
+        Some('[') => {
+            emit(chars.next().unwrap());
+            for c in chars.by_ref() {
+                emit(c);
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+        Some(']') => {
+            emit(chars.next().unwrap());
+            while let Some(c) = chars.next() {
+                emit(c);
+                if c == '\u{7}' {
+                    break;
+                }
+                if c == '\u{1b}' {
+                    if chars.peek() == Some(&'\\') {
+                        emit(chars.next().unwrap());
+                    }
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Writes runs, opening a style only when it changes and resetting when one is left open.
 fn push_runs<'a>(out: &mut String, runs: impl Iterator<Item = Run<'a>>, colour: bool) {
     let mut open: Option<&'static str> = None;
@@ -192,7 +226,16 @@ fn push_right_aligned_git(out: &mut String, cell: &Cell<'_>, colour: bool, width
     let Cell::Name { git: Some(_), .. } = cell else {
         return false;
     };
-    let [icon, icon_space, name, slash, arrow, target, git_space, git_icon_run] = cell.runs_array();
+    let [
+        icon,
+        icon_space,
+        name,
+        slash,
+        arrow,
+        target,
+        git_space,
+        git_icon_run,
+    ] = cell.runs_array();
     let prefix = [icon, icon_space, name, slash, arrow, target];
     let suffix = [git_space, git_icon_run];
     let prefix_width: usize = prefix.iter().flatten().map(|run| run.text.width()).sum();
@@ -240,34 +283,10 @@ impl TableFormatter {
         let mut width = 0;
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
-            if c != '\u{1b}' {
+            if c == '\u{1b}' {
+                consume_escape(&mut chars, |_| {});
+            } else {
                 width += c.width().unwrap_or(0);
-                continue;
-            }
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for c in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' {
-                            break;
-                        }
-                        if c == '\u{1b}' {
-                            if chars.peek() == Some(&'\\') {
-                                chars.next();
-                            }
-                            break;
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         width
@@ -324,33 +343,8 @@ impl TableFormatter {
         let mut chars = content.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '\u{1b}' {
-                match chars.peek().copied() {
-                    Some('[') => {
-                        out.push(c);
-                        out.push(chars.next().unwrap());
-                        for c in chars.by_ref() {
-                            out.push(c);
-                            if ('\u{40}'..='\u{7e}').contains(&c) {
-                                break;
-                            }
-                        }
-                    }
-                    Some(']') => {
-                        chars.next();
-                        while let Some(c) = chars.next() {
-                            if c == '\u{7}' {
-                                break;
-                            }
-                            if c == '\u{1b}' {
-                                if chars.peek() == Some(&'\\') {
-                                    chars.next();
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                out.push(c);
+                consume_escape(&mut chars, |c| out.push(c));
                 continue;
             }
             let char_width = c.width().unwrap_or(0);
@@ -650,15 +644,16 @@ mod tests {
             git: Some(GitStatus::Modified),
             target: None,
         };
-        assert_eq!(cell.text(false), "a \u{f044}");
-        assert_eq!(cell.text(true), "a \u{1b}[33m\u{f044}\u{1b}[0m");
+        let icon = crate::icons::git_icon(GitStatus::Modified);
+        assert_eq!(cell.text(false), format!("a {icon}"));
+        assert_eq!(cell.text(true), format!("a \u{1b}[33m{icon}\u{1b}[0m"));
     }
 
     #[test]
     fn git_icons_are_right_aligned_in_the_name_column() {
         use crate::entry::{Entry, EntryMetadata};
-        use crate::git::GitStatus;
         use crate::formatter::column_config::ColumnKey;
+        use crate::git::GitStatus;
 
         fn strip_ansi(input: &str) -> String {
             let mut out = String::new();
@@ -690,8 +685,17 @@ mod tests {
             entry("longname", Some(GitStatus::Added)),
         ]);
         let plain = strip_ansi(&output);
-        assert!(plain.contains("│ \u{f016} a        \u{f044} │"), "{plain}");
-        assert!(plain.contains("│ \u{f016} longname \u{f067} │"), "{plain}");
+        let file_icon = crate::icons::get_icon_as(std::path::Path::new("a"), false);
+        let modified = crate::icons::git_icon(GitStatus::Modified);
+        let added = crate::icons::git_icon(GitStatus::Added);
+        assert!(
+            plain.contains(&format!("│ {file_icon} a        {modified} │")),
+            "{plain}"
+        );
+        assert!(
+            plain.contains(&format!("│ {file_icon} longname {added} │")),
+            "{plain}"
+        );
     }
 
     #[test]
