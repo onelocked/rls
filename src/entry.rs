@@ -6,6 +6,7 @@ pub struct Entry {
     pub name: OsString,
     pub metadata: EntryMetadata,
     pub git_status: Option<GitStatus>,
+    pub tree_prefix: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, Default)]

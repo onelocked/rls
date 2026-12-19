@@ -1,4 +1,4 @@
-use crate::git::GitStatus;
+use crate::git::GitChange;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -112,14 +112,17 @@ fn extension_icon(ext: &str) -> &'static str {
     }
 }
 
-pub fn git_icon(status: GitStatus) -> &'static str {
-    match status {
-        GitStatus::Conflicted => "\u{f0158}",
-        GitStatus::Modified => "\u{f459}",
-        GitStatus::Added => "\u{f0fe}",
-        GitStatus::Deleted => "\u{f458}",
-        GitStatus::Renamed => "\u{f45a}",
-        GitStatus::Untracked => "\u{f474}",
+pub fn git_untracked_icon() -> &'static str {
+    "\u{f474}"
+}
+
+pub fn git_change_icon(change: GitChange) -> &'static str {
+    match change {
+        GitChange::Conflicted => "\u{f0158}",
+        GitChange::Modified => "\u{f459}",
+        GitChange::Added => "\u{f0fe}",
+        GitChange::Deleted => "\u{f458}",
+        GitChange::Renamed => "\u{f45a}",
     }
 }
 

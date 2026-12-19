@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::Result;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 
 /// A directory together with the names it held when it was read.
 pub struct Dir {
@@ -15,7 +16,7 @@ const RECLEN_OFFSET: usize = 16;
 const NAME_OFFSET: usize = 19;
 const CHUNK: usize = 64 * 1024;
 
-pub fn read_dir(directory: &str, show_hidden: bool) -> Result<Dir> {
+pub fn read_dir(directory: &Path, show_hidden: bool) -> Result<Dir> {
     let file = File::open(directory)?;
     let mut buf = vec![0u8; CHUNK];
     let mut names = Vec::new();
