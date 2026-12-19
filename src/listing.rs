@@ -235,7 +235,7 @@ fn collect_entries(path: &Path, args: &Args) -> Result<Vec<Entry>> {
             .map(OsString::from)
             .unwrap_or_else(|| OsString::from(path.as_os_str()));
         let mut metadata = metadata::from_metadata(&metadata);
-        if args.show_hidden && metadata.is_symlink {
+        if args.show_links && metadata.is_symlink {
             metadata.link_target = read_link_target(path);
         }
         return Ok(vec![Entry {
@@ -249,9 +249,9 @@ fn collect_entries(path: &Path, args: &Args) -> Result<Vec<Entry>> {
     let dir = lister::read_dir(path, args.show_hidden)?;
 
     let metadata = if dir.names.len() < PARALLEL_THRESHOLD {
-        sequential_metadata(&dir, path, args.show_hidden)
+        sequential_metadata(&dir, path, args.show_links)
     } else {
-        parallel_metadata(&dir, path, args.show_hidden)
+        parallel_metadata(&dir, path, args.show_links)
     };
 
     Ok(dir
@@ -355,6 +355,7 @@ mod tests {
             show_icons: false,
             no_color: true,
             show_hidden: false,
+            show_links: false,
             show_git: false,
             sort_dirs_first: false,
             sort_case_sensitive: true,
@@ -404,6 +405,32 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, [".hidden", "visible"]);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn symlink_targets_require_show_links() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("rls-symlinks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("target.txt"), "").unwrap();
+        symlink("target.txt", dir.join("link.txt")).unwrap();
+
+        let mut args = args_for(&dir);
+        args.show_hidden = true;
+        let entries = collect_entries(&dir, &args).unwrap();
+        let link = entries.iter().find(|e| e.name == "link.txt").unwrap();
+        assert_eq!(link.metadata.link_target, None);
+
+        args.show_links = true;
+        let entries = collect_entries(&dir, &args).unwrap();
+        let link = entries.iter().find(|e| e.name == "link.txt").unwrap();
+        assert_eq!(link.metadata.link_target.as_deref(), Some("target.txt"));
+        let root = collect_entries(&dir.join("link.txt"), &args).unwrap();
+        assert_eq!(root[0].metadata.link_target.as_deref(), Some("target.txt"));
 
         fs::remove_dir_all(&dir).unwrap();
     }
