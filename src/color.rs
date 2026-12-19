@@ -1,5 +1,5 @@
 use crate::entry::EntryMetadata;
-use crate::git::GitStatus;
+use crate::git::GitChange;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static NO_COLOR: AtomicBool = AtomicBool::new(false);
@@ -115,15 +115,14 @@ impl FileKind {
     }
 }
 
-impl GitStatus {
+impl GitChange {
     pub(crate) fn style(self) -> &'static str {
         match self {
-            GitStatus::Modified => PALETTE.git_modified,
-            GitStatus::Added => PALETTE.git_added,
-            GitStatus::Deleted => PALETTE.git_deleted,
-            GitStatus::Renamed => PALETTE.git_renamed,
-            GitStatus::Untracked => PALETTE.git_untracked,
-            GitStatus::Conflicted => PALETTE.git_conflicted,
+            GitChange::Modified => PALETTE.git_modified,
+            GitChange::Added => PALETTE.git_added,
+            GitChange::Deleted => PALETTE.git_deleted,
+            GitChange::Renamed => PALETTE.git_renamed,
+            GitChange::Conflicted => PALETTE.git_conflicted,
         }
     }
 }

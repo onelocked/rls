@@ -2,7 +2,7 @@ use super::column_config::ColumnKey;
 use crate::color::{self, FileKind, PALETTE, RESET, Run, permission_runs, push_size_text};
 use crate::entry::{Entry, EntryMetadata};
 use crate::git::GitStatus;
-use crate::icons::{get_icon_as, git_icon};
+use crate::icons::{get_icon_as, git_change_icon, git_untracked_icon};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,6 +12,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// A table cell as styled text runs; building one allocates only for non-UTF-8 names.
 enum Cell<'a> {
     Name {
+        tree_prefix: Option<&'a str>,
         icon: Option<(Option<&'static str>, &'static str)>,
         name: Cow<'a, str>,
         is_dir: bool,
@@ -24,51 +25,81 @@ enum Cell<'a> {
 }
 
 impl Cell<'_> {
-    fn runs_array(&self) -> [Option<Run<'_>>; 8] {
+    fn runs_array(&self) -> [Option<Run<'_>>; 11] {
         match self {
             Cell::Name {
+                tree_prefix,
                 icon,
                 name,
                 is_dir,
                 codes,
                 git,
                 target,
-            } => [
-                icon.map(|(codes, icon)| Run { codes, text: icon }),
-                icon.is_some().then_some(Run {
-                    codes: None,
-                    text: " ",
-                }),
-                Some(Run {
-                    codes: *codes,
-                    text: name,
-                }),
-                is_dir.then_some(Run {
-                    codes: *codes,
-                    text: "/",
-                }),
-                target.map(|_| Run {
-                    codes: None,
-                    text: " -> ",
-                }),
-                target.map(|target| Run {
-                    codes: None,
-                    text: target,
-                }),
-                git.map(|_| Run {
-                    codes: None,
-                    text: " ",
-                }),
-                git.map(|status| Run {
-                    codes: Some(status.style()),
-                    text: git_icon(status),
-                }),
-            ],
+            } => {
+                let git_tracked = git.map(|status| match status.tracked {
+                    Some(change) => Run {
+                        codes: Some(change.style()),
+                        text: git_change_icon(change),
+                    },
+                    None => Run {
+                        codes: None,
+                        text: " ",
+                    },
+                });
+                let git_untracked = git.map(|status| Run {
+                    codes: status.untracked.then_some(PALETTE.git_untracked),
+                    text: if status.untracked {
+                        git_untracked_icon()
+                    } else {
+                        " "
+                    },
+                });
+                [
+                    git_tracked,
+                    git.map(|_| Run {
+                        codes: None,
+                        text: " ",
+                    }),
+                    git_untracked,
+                    git.map(|_| Run {
+                        codes: None,
+                        text: " ",
+                    }),
+                    tree_prefix.map(|text| Run {
+                        codes: Some(PALETTE.border),
+                        text,
+                    }),
+                    icon.map(|(codes, icon)| Run { codes, text: icon }),
+                    icon.is_some().then_some(Run {
+                        codes: None,
+                        text: " ",
+                    }),
+                    Some(Run {
+                        codes: *codes,
+                        text: name,
+                    }),
+                    is_dir.then_some(Run {
+                        codes: *codes,
+                        text: "/",
+                    }),
+                    target.map(|_| Run {
+                        codes: None,
+                        text: " -> ",
+                    }),
+                    target.map(|target| Run {
+                        codes: None,
+                        text: target,
+                    }),
+                ]
+            }
             Cell::Painted(codes, text) => [
                 Some(Run {
                     codes: Some(*codes),
                     text,
                 }),
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -84,6 +115,9 @@ impl Cell<'_> {
                     Some(user),
                     Some(group),
                     Some(other),
+                    None,
+                    None,
+                    None,
                     None,
                     None,
                     None,
@@ -219,42 +253,6 @@ fn push_truncated(out: &mut String, cell: &Cell<'_>, colour: bool, max: usize) -
         out.push_str(RESET);
     }
     kept + 1
-}
-
-/// Pushes a Name cell with its git icon flush with the right edge of a `width`-wide cell.
-fn push_right_aligned_git(out: &mut String, cell: &Cell<'_>, colour: bool, width: usize) -> bool {
-    let Cell::Name { git: Some(_), .. } = cell else {
-        return false;
-    };
-    let [
-        icon,
-        icon_space,
-        name,
-        slash,
-        arrow,
-        target,
-        git_space,
-        git_icon_run,
-    ] = cell.runs_array();
-    let prefix = [icon, icon_space, name, slash, arrow, target];
-    let suffix = [git_space, git_icon_run];
-    let prefix_width: usize = prefix
-        .iter()
-        .flatten()
-        .map(|run| TableFormatter::visible_width(run.text))
-        .sum();
-    let suffix_width: usize = suffix
-        .iter()
-        .flatten()
-        .map(|run| TableFormatter::visible_width(run.text))
-        .sum();
-    push_runs(out, prefix.into_iter().flatten(), colour);
-    out.extend(std::iter::repeat_n(
-        ' ',
-        width.saturating_sub(prefix_width + suffix_width),
-    ));
-    push_runs(out, suffix.into_iter().flatten(), colour);
-    true
 }
 
 pub struct TableFormatter {
@@ -431,9 +429,10 @@ impl TableFormatter {
                     (codes, icon)
                 });
                 Cell::Name {
+                    tree_prefix: entry.tree_prefix.as_deref(),
                     icon,
+                    is_dir: is_dir && !name.ends_with('/'),
                     name,
-                    is_dir,
                     codes: kind.style(),
                     git: entry.git_status.filter(|_| self.show_icons),
                     target: metadata.link_target.as_deref(),
@@ -524,8 +523,6 @@ impl TableFormatter {
                     output.extend(std::iter::repeat_n(' ', width - cell_width));
                     push_runs(&mut output, cell.runs(), colour);
                     0
-                } else if push_right_aligned_git(&mut output, &cell, colour, width) {
-                    0
                 } else {
                     push_runs(&mut output, cell.runs(), colour);
                     width - cell_width
@@ -540,6 +537,17 @@ impl TableFormatter {
         Self::push_border(&mut output, '└', '┴', '┘', &widths);
         output.push('\n');
 
+        output
+    }
+
+    pub fn format_tree(&mut self, files: &[Entry]) -> String {
+        let colour = !color::is_no_color();
+        let mut output = String::new();
+        for entry in files {
+            let cell = self.render_cell(entry, &entry.metadata, &ColumnKey::Name);
+            push_runs(&mut output, cell.runs(), colour);
+            output.push('\n');
+        }
         output
     }
 }
@@ -592,6 +600,25 @@ mod tests {
     use std::borrow::Cow;
     use unicode_width::UnicodeWidthStr;
 
+    fn strip_ansi(input: &str) -> String {
+        let mut out = String::new();
+        let mut chars = input.chars();
+        while let Some(c) = chars.next() {
+            if c != '\u{1b}' {
+                out.push(c);
+                continue;
+            }
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     #[test]
     fn visible_width_ignores_ansi() {
         assert_eq!(TableFormatter::visible_width("abc"), 3);
@@ -642,66 +669,65 @@ mod tests {
     }
 
     #[test]
-    fn git_status_icon_follows_the_name() {
-        use crate::git::GitStatus;
+    fn git_status_columns_render_left_of_the_name() {
+        use crate::git::{GitChange, GitStatus};
         let cell = Cell::Name {
+            tree_prefix: None,
             icon: None,
             name: Cow::Borrowed("a"),
             is_dir: false,
             codes: None,
-            git: Some(GitStatus::Modified),
+            git: Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified),
+            }),
             target: None,
         };
-        let icon = crate::icons::git_icon(GitStatus::Modified);
-        assert_eq!(cell.text(false), format!("a {icon}"));
-        assert_eq!(cell.text(true), format!("a \u{1b}[33m{icon}\u{1b}[0m"));
+        let untracked = crate::icons::git_untracked_icon();
+        let modified = crate::icons::git_change_icon(GitChange::Modified);
+        assert_eq!(cell.text(false), format!("{modified} {untracked} a"));
+        assert_eq!(
+            cell.text(true),
+            format!("\u{1b}[33m{modified}\u{1b}[0m \u{1b}[35m{untracked}\u{1b}[0m a")
+        );
     }
 
     #[test]
-    fn git_icons_are_right_aligned_in_the_name_column() {
+    fn git_columns_stay_aligned_and_left_of_items() {
         use crate::entry::{Entry, EntryMetadata};
         use crate::formatter::column_config::ColumnKey;
         use crate::git::GitStatus;
-
-        fn strip_ansi(input: &str) -> String {
-            let mut out = String::new();
-            let mut chars = input.chars();
-            while let Some(c) = chars.next() {
-                if c != '\u{1b}' {
-                    out.push(c);
-                    continue;
-                }
-                if chars.next() == Some('[') {
-                    for c in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-            }
-            out
-        }
 
         let entry = |name: &str, git_status| Entry {
             name: name.into(),
             metadata: EntryMetadata::default(),
             git_status,
+            tree_prefix: None,
         };
         let mut formatter = TableFormatter::new(true, [ColumnKey::Name; 6], 1);
         let output = formatter.format(&[
-            entry("a", Some(GitStatus::Modified)),
-            entry("longname", Some(GitStatus::Added)),
+            entry(
+                "a",
+                Some(GitStatus {
+                    untracked: true,
+                    tracked: None,
+                }),
+            ),
+            entry("longname", Some(GitStatus::default())),
         ]);
         let plain = strip_ansi(&output);
         let file_icon = crate::icons::get_icon_as(std::path::Path::new("a"), false);
-        let modified = crate::icons::git_icon(GitStatus::Modified);
-        let added = crate::icons::git_icon(GitStatus::Added);
+        let untracked = crate::icons::git_untracked_icon();
+        let lines: Vec<&str> = plain.lines().filter(|l| l.contains(file_icon)).collect();
+        assert_eq!(lines.len(), 2);
+        let column = |line: &str| line[..line.find(file_icon).unwrap()].chars().count();
+        assert_eq!(column(lines[0]), column(lines[1]));
         assert!(
-            plain.contains(&format!("│ {file_icon} a        {modified} │")),
+            lines[0].starts_with(&format!("│   {untracked} ")),
             "{plain}"
         );
         assert!(
-            plain.contains(&format!("│ {file_icon} longname {added} │")),
+            lines[1].starts_with(&format!("│     {file_icon}")),
             "{plain}"
         );
     }
@@ -710,12 +736,16 @@ mod tests {
     fn git_icon_alignment_ignores_escapes_in_names() {
         use crate::entry::{Entry, EntryMetadata};
         use crate::formatter::column_config::ColumnKey;
-        use crate::git::GitStatus;
+        use crate::git::{GitChange, GitStatus};
 
         let entry = |name: &str| Entry {
             name: name.into(),
             metadata: EntryMetadata::default(),
-            git_status: Some(GitStatus::Modified),
+            git_status: Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Modified),
+            }),
+            tree_prefix: None,
         };
         let mut formatter = TableFormatter::new(true, [ColumnKey::Name; 6], 1);
         let output = formatter.format(&[entry("longname"), entry("a\u{1b}[31mb")]);
@@ -727,8 +757,34 @@ mod tests {
     }
 
     #[test]
+    fn tree_lines_put_git_columns_before_tree_prefix() {
+        use crate::entry::{Entry, EntryMetadata};
+        use crate::formatter::column_config::ColumnKey;
+        use crate::git::GitStatus;
+
+        let entry = Entry {
+            name: "a".into(),
+            metadata: EntryMetadata::default(),
+            git_status: Some(GitStatus {
+                untracked: true,
+                tracked: None,
+            }),
+            tree_prefix: Some("├── ".into()),
+        };
+        let mut formatter = TableFormatter::new(true, [ColumnKey::Name; 6], 1);
+        let output = formatter.format_tree(&[entry]);
+        let untracked = crate::icons::git_untracked_icon();
+        let file_icon = crate::icons::get_icon_as(std::path::Path::new("a"), false);
+        assert_eq!(
+            strip_ansi(&output),
+            format!("  {untracked} ├── {file_icon} a\n")
+        );
+    }
+
+    #[test]
     fn truncated_cells_match_truncate_cell() {
         let name = Cell::Name {
+            tree_prefix: None,
             icon: Some((Some("36"), "\u{f07b}")),
             name: Cow::Borrowed("日本語filename"),
             is_dir: true,
