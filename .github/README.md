@@ -31,6 +31,7 @@ rls ~/src            # another directory
 rls -a               # show hidden files, plus user/group columns
 rls --no-icons       # plain output
 rls --no-color       # no ANSI colors
+rls --git            # show git status icons (requires icons)
 ```
 
 Entries are grouped directories-first, sorted case-sensitively and naturally.
