@@ -45,7 +45,7 @@ fn run() -> std::io::Result<bool> {
     let mut printed_any = false;
 
     for directory in &args.directories {
-        if multiple && std::path::Path::new(directory).is_dir() {
+        if !args.tree && multiple && std::path::Path::new(directory).is_dir() {
             use std::io::Write;
             let mut stdout = std::io::stdout().lock();
             if printed_any {
@@ -54,8 +54,11 @@ fn run() -> std::io::Result<bool> {
             writeln!(stdout, "{}:", directory)?;
         }
 
-        match listing::list_directory(directory, &args) {
-            Ok(()) => printed_any = true,
+        match listing::list_directory(directory, &args, args.tree && printed_any) {
+            Ok(ok) => {
+                printed_any = true;
+                all_ok &= ok;
+            }
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
                 return Err(error);
             }

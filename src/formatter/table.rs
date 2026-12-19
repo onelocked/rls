@@ -18,7 +18,7 @@ enum Cell<'a> {
         is_dir: bool,
         codes: Option<&'static str>,
         git: Option<GitStatus>,
-        target: Option<&'a str>,
+        target: Option<Cow<'a, str>>,
     },
     Painted(&'static str, &'a str),
     Permissions(u32),
@@ -36,6 +36,7 @@ impl Cell<'_> {
                 git,
                 target,
             } => {
+                let target = target.as_deref();
                 let git_tracked = git.map(|status| match status.tracked {
                     Some(change) => Run {
                         codes: Some(change.style()),
@@ -154,6 +155,29 @@ fn open_style(out: &mut String, codes: &str) {
     out.push_str("\u{1b}[");
     out.push_str(codes);
     out.push('m');
+}
+
+fn escape_display<'a>(text: Cow<'a, str>) -> Cow<'a, str> {
+    if !text.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0}'..='\u{1f}' | '\u{7f}' => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\x{");
+                out.push(HEX[(c as usize >> 4) & 0xf] as char);
+                out.push(HEX[(c as usize) & 0xf] as char);
+                out.push('}');
+            }
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Consumes the characters of an escape sequence after `ESC`, feeding them to `emit`.
@@ -428,14 +452,18 @@ impl TableFormatter {
                     };
                     (codes, icon)
                 });
+                let trailing_slash = name.ends_with('/');
                 Cell::Name {
                     tree_prefix: entry.tree_prefix.as_deref(),
                     icon,
-                    is_dir: is_dir && !name.ends_with('/'),
-                    name,
+                    is_dir: is_dir && !trailing_slash,
+                    name: escape_display(name),
                     codes: kind.style(),
                     git: entry.git_status.filter(|_| self.show_icons),
-                    target: metadata.link_target.as_deref(),
+                    target: metadata
+                        .link_target
+                        .as_deref()
+                        .map(|target| escape_display(Cow::Borrowed(target))),
                 }
             }
         }
@@ -596,7 +624,7 @@ fn resolve_group(gid: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, TableFormatter, push_truncated};
+    use super::{Cell, TableFormatter, escape_display, push_truncated};
     use std::borrow::Cow;
     use unicode_width::UnicodeWidthStr;
 
@@ -790,7 +818,7 @@ mod tests {
             is_dir: true,
             codes: Some("34;1"),
             git: None,
-            target: Some("somewhere"),
+            target: Some(Cow::Borrowed("somewhere")),
         };
         for cell in [&name, &Cell::Permissions(0o100644)] {
             for colour in [false, true] {
@@ -805,5 +833,43 @@ mod tests {
             }
         }
         assert_eq!(name.width(true), name.text(false).width());
+    }
+
+    #[test]
+    fn control_characters_are_escaped_in_names_and_targets() {
+        use crate::entry::{Entry, EntryMetadata};
+        use crate::formatter::column_config::ColumnKey;
+
+        assert!(matches!(
+            escape_display(Cow::Borrowed("日本語 name")),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            escape_display(Cow::Borrowed("a\nb\tc\r\u{7f}\u{1b}")).as_ref(),
+            "a\\nb\\tc\\r\\x{7f}\\x{1b}"
+        );
+
+        let entry = Entry {
+            name: "a\nb\tc\u{1b}[31md".into(),
+            metadata: EntryMetadata {
+                link_target: Some("tar\u{1b}[31mget\n".into()),
+                ..EntryMetadata::default()
+            },
+            git_status: None,
+            tree_prefix: Some("├── ".into()),
+        };
+        let expected_name = "a\\nb\\tc\\x{1b}[31md";
+        let expected_target = "tar\\x{1b}[31mget\\n";
+        let mut formatter = TableFormatter::new(false, [ColumnKey::Name; 6], 1);
+
+        let tree = strip_ansi(&formatter.format_tree(&[entry.clone()]));
+        assert_eq!(
+            tree,
+            format!("├── {expected_name} -> {expected_target}\n")
+        );
+
+        let table = strip_ansi(&formatter.format(&[entry]));
+        assert!(table.contains(&format!("{expected_name} -> {expected_target}")));
+        assert_eq!(table.lines().count(), 5);
     }
 }

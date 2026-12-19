@@ -79,19 +79,19 @@ impl Repo {
         if !output.status.success() {
             return None;
         }
-        Some((parse(&output.stdout), prefix))
+        Some((parse(&output.stdout, &prefix), prefix))
     }
 
     #[cfg(test)]
     pub(crate) fn from_porcelain(output: &[u8]) -> Self {
-        parse(output)
+        parse(output, b"")
     }
 
     pub fn status_at(&self, path: &[u8]) -> Option<GitStatus> {
-        if let Some(&status) = self.exact.get(path) {
-            return Some(status);
+        let mut status = self.exact.get(path).copied();
+        if let Some(&dir_status) = self.dirs.get(path) {
+            status.get_or_insert_with(GitStatus::default).merge(dir_status);
         }
-        let mut status = self.dirs.get(path).copied();
         if self.has_untracked_ancestor(path) {
             status.get_or_insert_with(GitStatus::default).untracked = true;
         }
@@ -105,7 +105,7 @@ impl Repo {
     }
 }
 
-fn parse(output: &[u8]) -> Repo {
+fn parse(output: &[u8], prefix: &[u8]) -> Repo {
     let mut exact = HashMap::new();
     let mut dirs = HashMap::new();
     let mut untracked_dirs = HashSet::new();
@@ -127,13 +127,28 @@ fn parse(output: &[u8]) -> Repo {
         if path.is_empty() {
             continue;
         }
+        if !prefix.is_empty() {
+            let under_prefix =
+                path.len() > prefix.len() && path.starts_with(prefix) && path[prefix.len()] == b'/';
+            if path != prefix && !under_prefix {
+                if is_dir
+                    && status.untracked
+                    && prefix.len() > path.len()
+                    && prefix.starts_with(path)
+                    && prefix[path.len()] == b'/'
+                {
+                    untracked_dirs.insert(path.to_vec());
+                }
+                continue;
+            }
+        }
         merge_into(&mut exact, path, status);
-        merge_into(&mut dirs, b"", status);
+        merge_into(&mut dirs, prefix, status);
         if is_dir && status.untracked {
             untracked_dirs.insert(path.to_vec());
         }
         for (idx, &byte) in path.iter().enumerate() {
-            if byte == b'/' && idx > 0 {
+            if byte == b'/' && idx > 0 && idx >= prefix.len() {
                 merge_into(&mut dirs, &path[..idx], status);
             }
         }
@@ -146,9 +161,11 @@ fn parse(output: &[u8]) -> Repo {
 }
 
 fn merge_into(map: &mut HashMap<Vec<u8>, GitStatus>, path: &[u8], status: GitStatus) {
-    map.entry(path.to_vec())
-        .and_modify(|current| current.merge(status))
-        .or_insert(status);
+    if let Some(current) = map.get_mut(path) {
+        current.merge(status);
+    } else {
+        map.insert(path.to_vec(), status);
+    }
 }
 
 fn status_from_xy(x: u8, y: u8) -> Option<GitStatus> {
@@ -180,7 +197,10 @@ mod tests {
 
     #[test]
     fn parses_records_relative_to_repo_root() {
-        let repo = parse(b" M src/main.rs\0?? src/new.rs\0R  src/renamed.rs\0src/old.rs\0");
+        let repo = parse(
+            b" M src/main.rs\0?? src/new.rs\0R  src/renamed.rs\0src/old.rs\0",
+            b"",
+        );
         assert_eq!(
             get(&repo, "src/main.rs"),
             Some(GitStatus {
@@ -214,7 +234,7 @@ mod tests {
 
     #[test]
     fn directories_aggregate_untracked_and_tracked_separately() {
-        let repo = parse(b"?? pkg/a/x.rs\0 M pkg/a/y.rs\0UU pkg/b/c.rs\0");
+        let repo = parse(b"?? pkg/a/x.rs\0 M pkg/a/y.rs\0UU pkg/b/c.rs\0", b"");
         assert_eq!(
             get(&repo, "pkg/a"),
             Some(GitStatus {
@@ -233,7 +253,7 @@ mod tests {
 
     #[test]
     fn untracked_directory_marks_its_children() {
-        let repo = parse(b"?? node_modules/\0");
+        let repo = parse(b"?? node_modules/\0", b"");
         assert_eq!(
             get(&repo, "node_modules"),
             Some(GitStatus {
@@ -259,7 +279,7 @@ mod tests {
 
     #[test]
     fn nested_untracked_directory_marks_descendants() {
-        let repo = parse(b"?? node_modules/\0");
+        let repo = parse(b"?? node_modules/\0", b"");
         assert_eq!(
             get(&repo, "node_modules/pkg/a.js"),
             Some(GitStatus {
@@ -272,7 +292,7 @@ mod tests {
 
     #[test]
     fn root_aggregates_whole_repository() {
-        let repo = parse(b" M src/main.rs\0?? new/\0");
+        let repo = parse(b" M src/main.rs\0?? new/\0", b"");
         assert_eq!(
             get(&repo, ""),
             Some(GitStatus {
@@ -280,6 +300,96 @@ mod tests {
                 tracked: Some(GitChange::Modified)
             })
         );
-        assert_eq!(get(&parse(b""), ""), None);
+        assert_eq!(get(&parse(b"", b""), ""), None);
+    }
+
+    #[test]
+    fn exact_directory_record_merges_with_descendant_status() {
+        let repo = parse(b"D  foo\0A  foo/bar\0", b"");
+        assert_eq!(
+            get(&repo, "foo"),
+            Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Added)
+            })
+        );
+    }
+
+    #[test]
+    fn exact_entry_keeps_untracked_ancestor_status() {
+        let repo = parse(b"?? node_modules/\0 M node_modules/a.js\0", b"");
+        assert_eq!(
+            get(&repo, "node_modules/a.js"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified)
+            })
+        );
+    }
+
+    #[test]
+    fn prefix_filter_drops_unrelated_paths() {
+        let repo = parse(
+            b" M src/main.rs\0?? src/new.rs\0 M other/lib.rs\0 M src2/x.rs\0?? outside/\0",
+            b"src",
+        );
+        assert_eq!(
+            get(&repo, "src/main.rs"),
+            Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Modified)
+            })
+        );
+        assert_eq!(
+            get(&repo, "src/new.rs"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+        assert_eq!(
+            get(&repo, "src"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified)
+            })
+        );
+        assert_eq!(get(&repo, "src2/x.rs"), None);
+        assert_eq!(get(&repo, "other/lib.rs"), None);
+        assert_eq!(get(&repo, "outside/a"), None);
+        assert_eq!(get(&repo, ""), None);
+    }
+
+    #[test]
+    fn prefix_filter_keeps_untracked_directory_ancestors() {
+        let repo = parse(b"?? a/b/\0", b"a/b/c");
+        assert_eq!(get(&repo, "a/b"), None);
+        assert_eq!(
+            get(&repo, "a/b/c"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+        assert_eq!(
+            get(&repo, "a/b/c/d.rs"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+    }
+
+    #[test]
+    fn rename_source_record_is_consumed_before_prefix_filtering() {
+        let repo = parse(b"R  outside/new.rs\0 M src/old.rs\0 M src/main.rs\0", b"src");
+        assert_eq!(get(&repo, "src/old.rs"), None);
+        assert_eq!(
+            get(&repo, "src/main.rs"),
+            Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Modified)
+            })
+        );
     }
 }
