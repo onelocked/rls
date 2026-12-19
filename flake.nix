@@ -18,6 +18,7 @@
           rls = pkgs.pkgsStatic.rustPlatform.buildRustPackage (finalAttrs: {
             pname = "rls";
             version = "1.0";
+            meta.mainProgram = finalAttrs.pname;
 
             src = ./.;
             cargoLock.lockFile = finalAttrs.src + "/Cargo.lock";
