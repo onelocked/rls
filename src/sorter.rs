@@ -128,6 +128,7 @@ mod tests {
         Entry {
             name: path.to_string().into(),
             git_status: None,
+            tree_prefix: None,
             metadata: crate::entry::EntryMetadata {
                 is_dir,
                 ..Default::default()

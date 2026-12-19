@@ -9,6 +9,8 @@ pub struct Args {
     pub sort_dirs_first: bool,
     pub sort_case_sensitive: bool,
     pub sort_natural: bool,
+    pub tree: bool,
+    pub tree_depth: Option<usize>,
 }
 
 pub enum ParseOutcome {
@@ -16,6 +18,7 @@ pub enum ParseOutcome {
     Help,
     Version,
     Unexpected(String),
+    InvalidValue(String),
 }
 
 const HELP: &str = concat!(
@@ -31,6 +34,8 @@ const HELP: &str = concat!(
     "      --no-color                 Disable colored output\n",
     "      --no-icons                 Hide icons\n",
     "      --git                      Show git status icons\n",
+    "      --tree                     List directories recursively\n",
+    "      --tree-depth <N>           Limit tree depth to N levels\n",
     "      --no-sort-dirs-first       Do not group directories first\n",
     "      --no-sort-case-sensitive   Sort names case-insensitively\n",
     "      --no-sort-natural          Sort names byte-wise\n",
@@ -65,7 +70,24 @@ impl Args {
                 );
                 std::process::exit(2);
             }
+            ParseOutcome::InvalidValue(message) => {
+                eprintln!(
+                    "error: {}\n\nTry 'rls --help' for more information.",
+                    message
+                );
+                std::process::exit(2);
+            }
         }
+    }
+}
+
+fn parse_depth(value: &str) -> Result<usize, ParseOutcome> {
+    match value.parse::<usize>() {
+        Ok(depth) if depth > 0 => Ok(depth),
+        _ => Err(ParseOutcome::InvalidValue(format!(
+            "invalid value '{}' for '--tree-depth'",
+            value
+        ))),
     }
 }
 
@@ -79,8 +101,11 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
     let mut sort_dirs_first = true;
     let mut sort_case_sensitive = true;
     let mut sort_natural = true;
+    let mut tree = false;
+    let mut tree_depth = None;
 
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
         if positional_only || text == "-" || !text.starts_with('-') {
             directories.push(text.into_owned());
@@ -91,6 +116,16 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
             continue;
         }
         if let Some(long) = text.strip_prefix("--") {
+            if let Some(value) = long.strip_prefix("tree-depth=") {
+                match parse_depth(value) {
+                    Ok(depth) => {
+                        tree = true;
+                        tree_depth = Some(depth);
+                    }
+                    Err(outcome) => return outcome,
+                }
+                continue;
+            }
             match long {
                 "no-color" => no_color = true,
                 "no-icons" => show_icons = false,
@@ -99,6 +134,21 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
                 "no-sort-dirs-first" => sort_dirs_first = false,
                 "no-sort-case-sensitive" => sort_case_sensitive = false,
                 "no-sort-natural" => sort_natural = false,
+                "tree" => tree = true,
+                "tree-depth" => {
+                    let Some(value) = args.next() else {
+                        return ParseOutcome::InvalidValue(
+                            "missing value for '--tree-depth'".to_string(),
+                        );
+                    };
+                    match parse_depth(&value.to_string_lossy()) {
+                        Ok(depth) => {
+                            tree = true;
+                            tree_depth = Some(depth);
+                        }
+                        Err(outcome) => return outcome,
+                    }
+                }
                 "help" => return ParseOutcome::Help,
                 "version" => return ParseOutcome::Version,
                 _ => return ParseOutcome::Unexpected(text.to_string()),
@@ -128,6 +178,8 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
         sort_dirs_first,
         sort_case_sensitive,
         sort_natural,
+        tree,
+        tree_depth,
     })
 }
 
@@ -156,6 +208,36 @@ mod tests {
         assert!(args.sort_dirs_first);
         assert!(args.sort_case_sensitive);
         assert!(args.sort_natural);
+        assert!(!args.tree);
+        assert_eq!(args.tree_depth, None);
+    }
+
+    #[test]
+    fn tree_options_parse_and_depth_implies_tree() {
+        let args = run(&["--tree"]);
+        assert!(args.tree);
+        assert_eq!(args.tree_depth, None);
+
+        let args = run(&["--tree-depth", "2"]);
+        assert!(args.tree);
+        assert_eq!(args.tree_depth, Some(2));
+
+        let args = run(&["--tree-depth=3"]);
+        assert!(args.tree);
+        assert_eq!(args.tree_depth, Some(3));
+
+        assert!(matches!(
+            parse(&["--tree-depth", "0"]),
+            ParseOutcome::InvalidValue(_)
+        ));
+        assert!(matches!(
+            parse(&["--tree-depth", "x"]),
+            ParseOutcome::InvalidValue(_)
+        ));
+        assert!(matches!(
+            parse(&["--tree-depth"]),
+            ParseOutcome::InvalidValue(_)
+        ));
     }
 
     #[test]

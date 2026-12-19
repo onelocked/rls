@@ -1,13 +1,11 @@
-use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
-/// Ordered from lowest to highest priority, so `max` picks what a directory shows.
+/// Tracked change kind, ordered lowest to highest priority for directory aggregation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum GitStatus {
-    Untracked,
+pub enum GitChange {
     Renamed,
     Deleted,
     Added,
@@ -15,61 +13,108 @@ pub enum GitStatus {
     Conflicted,
 }
 
-/// Git status of the entries in one listed directory, keyed by entry name.
-pub struct Statuses {
-    entries: HashMap<Vec<u8>, GitStatus>,
-    whole_dir: Option<GitStatus>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GitStatus {
+    pub untracked: bool,
+    pub tracked: Option<GitChange>,
 }
 
-impl Statuses {
-    pub fn get(&self, name: &OsStr) -> Option<GitStatus> {
-        self.entries
-            .get(name.as_bytes())
-            .copied()
-            .or(self.whole_dir)
+impl GitStatus {
+    fn merge(&mut self, other: Self) {
+        self.untracked |= other.untracked;
+        self.tracked = match (self.tracked, other.tracked) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
+    fn untracked() -> Self {
+        Self {
+            untracked: true,
+            tracked: None,
+        }
+    }
+
+    fn tracked(change: GitChange) -> Self {
+        Self {
+            untracked: false,
+            tracked: Some(change),
+        }
     }
 }
 
-/// Reads the status of `directory`'s entries from the surrounding git worktree.
-/// Returns `None` when `directory` is not in a repository or git is unavailable.
-pub fn statuses_for(directory: &Path) -> Option<Statuses> {
-    let abs = std::fs::canonicalize(directory).ok()?;
-    let root = abs.ancestors().find(|dir| dir.join(".git").exists())?;
-    let prefix = abs.strip_prefix(root).ok()?.as_os_str().as_bytes();
-    let mut command = Command::new("git");
-    command
-        .args(["-c", "core.fsmonitor=false"])
-        .arg("--no-optional-locks")
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain=v1", "-z"]);
-    for var in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-    ] {
-        command.env_remove(var);
-    }
-    let output = command.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| parse(&output.stdout, prefix))
+/// Git status indexed by repository-relative path.
+pub struct Repo {
+    exact: HashMap<Vec<u8>, GitStatus>,
+    dirs: HashMap<Vec<u8>, GitStatus>,
+    untracked_dirs: HashSet<Vec<u8>>,
 }
 
-fn parse(output: &[u8], prefix: &[u8]) -> Statuses {
-    let mut entries = HashMap::new();
-    let mut whole_dir = None;
+impl Repo {
+    /// Loads the repository status and the listed directory's path relative to the root.
+    /// Returns `None` when `directory` is not in a repository or git is unavailable.
+    pub fn load(directory: &Path) -> Option<(Self, Vec<u8>)> {
+        let abs = std::fs::canonicalize(directory).ok()?;
+        let root = abs.ancestors().find(|dir| dir.join(".git").exists())?;
+        let prefix = abs.strip_prefix(root).ok()?.as_os_str().as_bytes().to_vec();
+        let mut command = Command::new("git");
+        command
+            .args(["-c", "core.fsmonitor=false"])
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(root)
+            .args(["status", "--porcelain=v1", "-z"]);
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+        ] {
+            command.env_remove(var);
+        }
+        let output = command.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some((parse(&output.stdout), prefix))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_porcelain(output: &[u8]) -> Self {
+        parse(output)
+    }
+
+    pub fn status_at(&self, path: &[u8]) -> Option<GitStatus> {
+        if let Some(&status) = self.exact.get(path) {
+            return Some(status);
+        }
+        let mut status = self.dirs.get(path).copied();
+        if self.has_untracked_ancestor(path) {
+            status.get_or_insert_with(GitStatus::default).untracked = true;
+        }
+        status
+    }
+
+    fn has_untracked_ancestor(&self, path: &[u8]) -> bool {
+        path.iter()
+            .enumerate()
+            .any(|(idx, &byte)| byte == b'/' && self.untracked_dirs.contains(&path[..idx]))
+    }
+}
+
+fn parse(output: &[u8]) -> Repo {
+    let mut exact = HashMap::new();
+    let mut dirs = HashMap::new();
+    let mut untracked_dirs = HashSet::new();
     let mut records = output.split(|&b| b == 0);
     while let Some(record) = records.next() {
         if record.len() < 4 {
             continue;
         }
-        let (x, y, path) = (record[0], record[1], &record[3..]);
+        let (x, y, raw_path) = (record[0], record[1], &record[3..]);
         // Rename and copy records carry the source path as a second record.
         if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
             records.next();
@@ -77,100 +122,164 @@ fn parse(output: &[u8], prefix: &[u8]) -> Statuses {
         let Some(status) = status_from_xy(x, y) else {
             continue;
         };
-        if let Some(dir) = path.strip_suffix(b"/")
-            && (prefix == dir || (prefix.starts_with(dir) && prefix.get(dir.len()) == Some(&b'/')))
-        {
-            whole_dir = Some(whole_dir.map_or(status, |current: GitStatus| current.max(status)));
+        let is_dir = raw_path.ends_with(b"/");
+        let path = raw_path.strip_suffix(b"/").unwrap_or(raw_path);
+        if path.is_empty() {
             continue;
         }
-        let rel = if prefix.is_empty() {
-            path
-        } else {
-            let Some(rest) = path.strip_prefix(prefix) else {
-                continue;
-            };
-            let Some(rest) = rest.strip_prefix(b"/") else {
-                continue;
-            };
-            rest
-        };
-        let rel = rel.strip_suffix(b"/").unwrap_or(rel);
-        if rel.is_empty() {
-            whole_dir = Some(whole_dir.map_or(status, |current: GitStatus| current.max(status)));
-            continue;
+        merge_into(&mut exact, path, status);
+        merge_into(&mut dirs, b"", status);
+        if is_dir && status.untracked {
+            untracked_dirs.insert(path.to_vec());
         }
-        let name = rel.split(|&b| b == b'/').next().unwrap();
-        entries
-            .entry(name.to_vec())
-            .and_modify(|current: &mut GitStatus| *current = (*current).max(status))
-            .or_insert(status);
+        for (idx, &byte) in path.iter().enumerate() {
+            if byte == b'/' && idx > 0 {
+                merge_into(&mut dirs, &path[..idx], status);
+            }
+        }
     }
-    Statuses { entries, whole_dir }
+    Repo {
+        exact,
+        dirs,
+        untracked_dirs,
+    }
+}
+
+fn merge_into(map: &mut HashMap<Vec<u8>, GitStatus>, path: &[u8], status: GitStatus) {
+    map.entry(path.to_vec())
+        .and_modify(|current| current.merge(status))
+        .or_insert(status);
 }
 
 fn status_from_xy(x: u8, y: u8) -> Option<GitStatus> {
-    use GitStatus::*;
-    Some(match (x, y) {
+    let change = match (x, y) {
         (b'D', b'D')
         | (b'A', b'U')
         | (b'U', b'D')
         | (b'U', b'A')
         | (b'D', b'U')
         | (b'A', b'A')
-        | (b'U', b'U') => Conflicted,
-        (b'?', b'?') => Untracked,
-        (b'R', _) | (_, b'R') => Renamed,
-        (b'D', _) | (_, b'D') => Deleted,
-        (b'A', _) | (_, b'A') => Added,
-        (b'M', _) | (_, b'M') | (b'T', _) | (_, b'T') => Modified,
+        | (b'U', b'U') => GitChange::Conflicted,
+        (b'?', b'?') => return Some(GitStatus::untracked()),
+        (b'R', _) | (_, b'R') => GitChange::Renamed,
+        (b'D', _) | (_, b'D') => GitChange::Deleted,
+        (b'A', _) | (_, b'A') => GitChange::Added,
+        (b'M', _) | (_, b'M') | (b'T', _) | (_, b'T') => GitChange::Modified,
         _ => return None,
-    })
+    };
+    Some(GitStatus::tracked(change))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn get(statuses: &Statuses, name: &str) -> Option<GitStatus> {
-        statuses.get(OsStr::new(name))
+    fn get(repo: &Repo, path: &str) -> Option<GitStatus> {
+        repo.status_at(path.as_bytes())
     }
 
     #[test]
-    fn parses_records_relative_to_the_listed_directory() {
-        let statuses = parse(
-            b" M src/main.rs\0?? src/new.rs\0R  src/renamed.rs\0src/old.rs\0",
-            b"src",
+    fn parses_records_relative_to_repo_root() {
+        let repo = parse(b" M src/main.rs\0?? src/new.rs\0R  src/renamed.rs\0src/old.rs\0");
+        assert_eq!(
+            get(&repo, "src/main.rs"),
+            Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Modified)
+            })
         );
-        assert_eq!(get(&statuses, "main.rs"), Some(GitStatus::Modified));
-        assert_eq!(get(&statuses, "new.rs"), Some(GitStatus::Untracked));
-        assert_eq!(get(&statuses, "renamed.rs"), Some(GitStatus::Renamed));
-        assert_eq!(get(&statuses, "other.rs"), None);
+        assert_eq!(
+            get(&repo, "src/new.rs"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+        assert_eq!(
+            get(&repo, "src/renamed.rs"),
+            Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Renamed)
+            })
+        );
+        assert_eq!(get(&repo, "src/other.rs"), None);
+        assert_eq!(
+            get(&repo, "src"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified)
+            })
+        );
     }
 
     #[test]
-    fn collapses_nested_paths_and_conflicts_win() {
-        let statuses = parse(b"?? pkg/a/x.rs\0 M pkg/a/y.rs\0UU pkg/b/c.rs\0", b"pkg");
-        assert_eq!(get(&statuses, "a"), Some(GitStatus::Modified));
-        assert_eq!(get(&statuses, "b"), Some(GitStatus::Conflicted));
+    fn directories_aggregate_untracked_and_tracked_separately() {
+        let repo = parse(b"?? pkg/a/x.rs\0 M pkg/a/y.rs\0UU pkg/b/c.rs\0");
+        assert_eq!(
+            get(&repo, "pkg/a"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified)
+            })
+        );
+        assert_eq!(
+            get(&repo, "pkg/b"),
+            Some(GitStatus {
+                untracked: false,
+                tracked: Some(GitChange::Conflicted)
+            })
+        );
     }
 
     #[test]
     fn untracked_directory_marks_its_children() {
-        let statuses = parse(b"?? node_modules/\0", b"node_modules");
-        assert_eq!(get(&statuses, "a.js"), Some(GitStatus::Untracked));
+        let repo = parse(b"?? node_modules/\0");
+        assert_eq!(
+            get(&repo, "node_modules"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+        assert_eq!(
+            get(&repo, "node_modules/a.js"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+        assert_eq!(
+            get(&repo, "node_modules/deep/a.js"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
     }
 
     #[test]
     fn nested_untracked_directory_marks_descendants() {
-        let statuses = parse(b"?? node_modules/\0", b"node_modules/pkg");
-        assert_eq!(get(&statuses, "a.js"), Some(GitStatus::Untracked));
-        let sibling = parse(b"?? node_modules/\0", b"node_modules2");
-        assert_eq!(get(&sibling, "a.js"), None);
+        let repo = parse(b"?? node_modules/\0");
+        assert_eq!(
+            get(&repo, "node_modules/pkg/a.js"),
+            Some(GitStatus {
+                untracked: true,
+                tracked: None
+            })
+        );
+        assert_eq!(get(&repo, "node_modules2/a.js"), None);
     }
 
     #[test]
-    fn untracked_directory_at_root_is_an_entry() {
-        let statuses = parse(b"?? node_modules/\0", b"");
-        assert_eq!(get(&statuses, "node_modules"), Some(GitStatus::Untracked));
+    fn root_aggregates_whole_repository() {
+        let repo = parse(b" M src/main.rs\0?? new/\0");
+        assert_eq!(
+            get(&repo, ""),
+            Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified)
+            })
+        );
+        assert_eq!(get(&parse(b""), ""), None);
     }
 }
