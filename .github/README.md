@@ -42,7 +42,7 @@ Run `rls --help` for the full flag reference.
 `--tree` lists directories recursively as names only, and `--tree-depth N`
 limits the depth (it implies `--tree`). Under `--tree`, `-a` still shows hidden
 entries and symlink targets, but user/group and other table columns are omitted.
-With icons enabled, `--git` renders tracked/untracked status columns.
+With icons enabled, `--git` renders tracked/untracked status indicators.
 
 ## Benchmarks
 

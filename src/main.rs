@@ -11,6 +11,8 @@ mod sorter;
 mod tty;
 
 use args::Args;
+use formatter::escape_display;
+use std::borrow::Cow;
 
 fn main() {
     match run() {
@@ -63,7 +65,8 @@ fn run() -> std::io::Result<bool> {
                 return Err(error);
             }
             Err(error) => {
-                eprintln!("rls: {}: {}", directory, error);
+                let shown = escape_display(Cow::Borrowed(directory.as_str()));
+                eprintln!("rls: {}: {}", shown, error);
                 all_ok = false;
             }
         }
