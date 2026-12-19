@@ -504,9 +504,8 @@ mod tests {
         let mut args = args_for(&dir);
         args.tree = true;
         args.sort_dirs_first = true;
-        let repo = git::Repo::from_porcelain(
-            b" M tracked.txt\0 M sub/changed.txt\0?? untracked/\0",
-        );
+        let repo =
+            git::Repo::from_porcelain(b" M tracked.txt\0 M sub/changed.txt\0?? untracked/\0");
         let entries = collect_tree(&dir, &args, move || Some((repo, Vec::new())))
             .unwrap()
             .0;

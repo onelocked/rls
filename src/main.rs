@@ -36,9 +36,8 @@ fn restore_default_sigpipe() {
 fn run() -> std::io::Result<bool> {
     let args = Args::parse();
 
-    let no_color = args.no_color
-        || std::env::var_os("NO_COLOR").is_some()
-        || !tty::stdout_is_terminal();
+    let no_color =
+        args.no_color || std::env::var_os("NO_COLOR").is_some() || !tty::stdout_is_terminal();
     color::set_no_color(no_color);
     restore_default_sigpipe();
 
@@ -53,7 +52,11 @@ fn run() -> std::io::Result<bool> {
             if printed_any {
                 writeln!(stdout)?;
             }
-            writeln!(stdout, "{}:", escape_display(Cow::Borrowed(directory.as_str())))?;
+            writeln!(
+                stdout,
+                "{}:",
+                escape_display(Cow::Borrowed(directory.as_str()))
+            )?;
         }
 
         match listing::list_directory(directory, &args, args.tree && printed_any) {
