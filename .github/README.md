@@ -29,6 +29,7 @@ rls [OPTIONS] [PATH]...
 rls                  # current directory
 rls ~/src            # another directory
 rls -a               # show hidden files, plus user/group columns
+rls --show-links     # show symlink targets
 rls --no-icons       # plain output
 rls --no-color       # no ANSI colors
 rls --git            # show git status icons (requires icons)
@@ -42,7 +43,8 @@ Run `rls --help` for the full flag reference.
 
 `--tree` lists directories recursively as names only, and `--tree-depth N`
 limits the depth (it implies `--tree`). Under `--tree`, `-a` still shows hidden
-entries and symlink targets, but user/group and other table columns are omitted.
+entries, but user/group and other table columns are omitted. `--show-links`
+renders symlink targets as `name -> target` in tables and trees.
 With icons enabled, `--git` renders tracked/untracked status indicators.
 
 ## Benchmarks

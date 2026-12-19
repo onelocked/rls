@@ -6,6 +6,7 @@ pub struct Args {
     pub show_git: bool,
     pub no_color: bool,
     pub show_hidden: bool,
+    pub show_links: bool,
     pub sort_dirs_first: bool,
     pub sort_case_sensitive: bool,
     pub sort_natural: bool,
@@ -30,8 +31,9 @@ const HELP: &str = concat!(
     "  [PATH]...       The directories or files to list [default: .]\n",
     "\n",
     "Options:\n",
-    "  -a, --show-hidden              Show dotfiles, symlink targets, user and group columns\n",
-    "                                 (--tree shows only dotfiles and symlink targets)\n",
+    "  -a, --show-hidden              Show dotfiles and user/group columns\n",
+    "                                 (--tree shows only dotfiles)\n",
+    "      --show-links               Show symlink targets\n",
     "      --no-color                 Disable colored output\n",
     "      --no-icons                 Hide icons\n",
     "      --git                      Show git status icons\n",
@@ -99,6 +101,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
     let mut show_icons = crate::tty::stdout_is_terminal();
     let mut show_git = false;
     let mut show_hidden = false;
+    let mut show_links = false;
     let mut sort_dirs_first = true;
     let mut sort_case_sensitive = true;
     let mut sort_natural = true;
@@ -132,6 +135,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
                 "no-icons" => show_icons = false,
                 "git" => show_git = true,
                 "show-hidden" => show_hidden = true,
+                "show-links" => show_links = true,
                 "no-sort-dirs-first" => sort_dirs_first = false,
                 "no-sort-case-sensitive" => sort_case_sensitive = false,
                 "no-sort-natural" => sort_natural = false,
@@ -176,6 +180,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
         show_git,
         no_color,
         show_hidden,
+        show_links,
         sort_dirs_first,
         sort_case_sensitive,
         sort_natural,
@@ -206,6 +211,7 @@ mod tests {
         assert!(!args.show_git);
         assert!(!args.no_color);
         assert!(!args.show_hidden);
+        assert!(!args.show_links);
         assert!(args.sort_dirs_first);
         assert!(args.sort_case_sensitive);
         assert!(args.sort_natural);
@@ -260,6 +266,9 @@ mod tests {
         assert!(!run(&[]).show_hidden);
         assert!(run(&["--show-hidden"]).show_hidden);
         assert!(run(&["-a"]).show_hidden);
+        assert!(!run(&["-a"]).show_links);
+        assert!(run(&["--show-links"]).show_links);
+        assert!(!run(&["--show-links"]).show_hidden);
     }
 
     #[test]
