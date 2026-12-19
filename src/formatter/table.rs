@@ -863,10 +863,7 @@ mod tests {
         let mut formatter = TableFormatter::new(false, [ColumnKey::Name; 6], 1);
 
         let tree = strip_ansi(&formatter.format_tree(&[entry.clone()]));
-        assert_eq!(
-            tree,
-            format!("├── {expected_name} -> {expected_target}\n")
-        );
+        assert_eq!(tree, format!("├── {expected_name} -> {expected_target}\n"));
 
         let table = strip_ansi(&formatter.format(&[entry]));
         assert!(table.contains(&format!("{expected_name} -> {expected_target}")));

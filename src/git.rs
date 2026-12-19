@@ -90,7 +90,9 @@ impl Repo {
     pub fn status_at(&self, path: &[u8]) -> Option<GitStatus> {
         let mut status = self.exact.get(path).copied();
         if let Some(&dir_status) = self.dirs.get(path) {
-            status.get_or_insert_with(GitStatus::default).merge(dir_status);
+            status
+                .get_or_insert_with(GitStatus::default)
+                .merge(dir_status);
         }
         if self.has_untracked_ancestor(path) {
             status.get_or_insert_with(GitStatus::default).untracked = true;
@@ -382,7 +384,10 @@ mod tests {
 
     #[test]
     fn rename_source_record_is_consumed_before_prefix_filtering() {
-        let repo = parse(b"R  outside/new.rs\0 M src/old.rs\0 M src/main.rs\0", b"src");
+        let repo = parse(
+            b"R  outside/new.rs\0 M src/old.rs\0 M src/main.rs\0",
+            b"src",
+        );
         assert_eq!(get(&repo, "src/old.rs"), None);
         assert_eq!(
             get(&repo, "src/main.rs"),
