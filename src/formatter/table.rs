@@ -37,35 +37,19 @@ impl Cell<'_> {
                 target,
             } => {
                 let target = target.as_deref();
-                let git_tracked = git.map(|status| match status.tracked {
-                    Some(change) => Run {
-                        codes: Some(change.style()),
-                        text: git_change_icon(change),
-                    },
-                    None => Run {
-                        codes: None,
-                        text: " ",
-                    },
+                let git_tracked = git.and_then(|status| status.tracked).map(|change| Run {
+                    codes: Some(change.style()),
+                    text: git_change_icon(change),
                 });
-                let git_untracked = git.map(|status| Run {
-                    codes: status.untracked.then_some(PALETTE.git_untracked),
-                    text: if status.untracked {
-                        git_untracked_icon()
-                    } else {
-                        " "
-                    },
-                });
+                let git_untracked = git
+                    .filter(|status| status.untracked)
+                    .map(|_| Run {
+                        codes: Some(PALETTE.git_untracked),
+                        text: git_untracked_icon(),
+                    });
+                let has_git = git_tracked.is_some() || git_untracked.is_some();
+                let has_both = git_tracked.is_some() && git_untracked.is_some();
                 [
-                    git_tracked,
-                    git.map(|_| Run {
-                        codes: None,
-                        text: " ",
-                    }),
-                    git_untracked,
-                    git.map(|_| Run {
-                        codes: None,
-                        text: " ",
-                    }),
                     tree_prefix.map(|text| Run {
                         codes: Some(PALETTE.border),
                         text,
@@ -91,6 +75,16 @@ impl Cell<'_> {
                         codes: None,
                         text: target,
                     }),
+                    has_git.then_some(Run {
+                        codes: None,
+                        text: " ",
+                    }),
+                    git_tracked,
+                    has_both.then_some(Run {
+                        codes: None,
+                        text: " ",
+                    }),
+                    git_untracked,
                 ]
             }
             Cell::Painted(codes, text) => [
@@ -277,6 +271,90 @@ fn push_truncated(out: &mut String, cell: &Cell<'_>, colour: bool, max: usize) -
         out.push_str(RESET);
     }
     kept + 1
+}
+
+/// Like `push_right_aligned_git` for a cell too wide for `width`: keeps the git suffix and truncates only the prefix.
+fn push_truncated_git(out: &mut String, cell: &Cell<'_>, colour: bool, width: usize) -> bool {
+    let Cell::Name {
+        tree_prefix,
+        icon,
+        name,
+        is_dir,
+        codes,
+        git: Some(_),
+        target,
+    } = cell
+    else {
+        return false;
+    };
+    let runs = cell.runs_array();
+    let suffix_width: usize = runs[7..]
+        .iter()
+        .flatten()
+        .map(|run| TableFormatter::visible_width(run.text))
+        .sum();
+    if suffix_width == 0 || suffix_width >= width {
+        return false;
+    }
+    let prefix_cell = Cell::Name {
+        tree_prefix: *tree_prefix,
+        icon: *icon,
+        name: name.clone(),
+        is_dir: *is_dir,
+        codes: *codes,
+        git: None,
+        target: target.clone(),
+    };
+    let prefix_width = prefix_cell.width(colour);
+    let available = width - suffix_width;
+    let used = if prefix_width <= available {
+        push_runs(out, prefix_cell.runs(), colour);
+        prefix_width
+    } else {
+        push_truncated(out, &prefix_cell, colour, available)
+    };
+    out.extend(std::iter::repeat_n(' ', width - used - suffix_width));
+    push_runs(out, runs.into_iter().skip(7).flatten(), colour);
+    true
+}
+
+/// Pushes a Name cell with its git indicators flush with the right edge of a `width`-wide cell.
+fn push_right_aligned_git(out: &mut String, cell: &Cell<'_>, colour: bool, width: usize) -> bool {
+    let Cell::Name { git: Some(_), .. } = cell else {
+        return false;
+    };
+    let [
+        tree_prefix,
+        icon,
+        icon_space,
+        name,
+        slash,
+        arrow,
+        target,
+        git_space,
+        tracked,
+        tracked_space,
+        untracked,
+    ] = cell.runs_array();
+    let prefix = [tree_prefix, icon, icon_space, name, slash, arrow, target];
+    let suffix = [git_space, tracked, tracked_space, untracked];
+    let prefix_width: usize = prefix
+        .iter()
+        .flatten()
+        .map(|run| TableFormatter::visible_width(run.text))
+        .sum();
+    let suffix_width: usize = suffix
+        .iter()
+        .flatten()
+        .map(|run| TableFormatter::visible_width(run.text))
+        .sum();
+    push_runs(out, prefix.into_iter().flatten(), colour);
+    out.extend(std::iter::repeat_n(
+        ' ',
+        width.saturating_sub(prefix_width + suffix_width),
+    ));
+    push_runs(out, suffix.into_iter().flatten(), colour);
+    true
 }
 
 pub struct TableFormatter {
@@ -546,10 +624,16 @@ impl TableFormatter {
                 let cell_width = row[idx] as usize;
                 output.push(' ');
                 let padding = if cell_width > width {
-                    width - push_truncated(&mut output, &cell, colour, width)
+                    if push_truncated_git(&mut output, &cell, colour, width) {
+                        0
+                    } else {
+                        width - push_truncated(&mut output, &cell, colour, width)
+                    }
                 } else if alignments[idx] {
                     output.extend(std::iter::repeat_n(' ', width - cell_width));
                     push_runs(&mut output, cell.runs(), colour);
+                    0
+                } else if push_right_aligned_git(&mut output, &cell, colour, width) {
                     0
                 } else {
                     push_runs(&mut output, cell.runs(), colour);
@@ -624,7 +708,7 @@ fn resolve_group(gid: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, TableFormatter, escape_display, push_truncated};
+    use super::{Cell, TableFormatter, escape_display, push_truncated, push_truncated_git};
     use std::borrow::Cow;
     use unicode_width::UnicodeWidthStr;
 
@@ -697,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn git_status_columns_render_left_of_the_name() {
+    fn git_status_columns_render_right_of_the_name() {
         use crate::git::{GitChange, GitStatus};
         let cell = Cell::Name {
             tree_prefix: None,
@@ -713,15 +797,15 @@ mod tests {
         };
         let untracked = crate::icons::git_untracked_icon();
         let modified = crate::icons::git_change_icon(GitChange::Modified);
-        assert_eq!(cell.text(false), format!("{modified} {untracked} a"));
+        assert_eq!(cell.text(false), format!("a {modified} {untracked}"));
         assert_eq!(
             cell.text(true),
-            format!("\u{1b}[33m{modified}\u{1b}[0m \u{1b}[35m{untracked}\u{1b}[0m a")
+            format!("a \u{1b}[33m{modified}\u{1b}[0m \u{1b}[35m{untracked}\u{1b}[0m")
         );
     }
 
     #[test]
-    fn git_columns_stay_aligned_and_left_of_items() {
+    fn git_columns_stay_aligned_and_right_of_items() {
         use crate::entry::{Entry, EntryMetadata};
         use crate::formatter::column_config::ColumnKey;
         use crate::git::GitStatus;
@@ -750,12 +834,19 @@ mod tests {
         assert_eq!(lines.len(), 2);
         let column = |line: &str| line[..line.find(file_icon).unwrap()].chars().count();
         assert_eq!(column(lines[0]), column(lines[1]));
+        fn name_cell(line: &str) -> &str {
+            line.split(" │").next().unwrap()
+        }
         assert!(
-            lines[0].starts_with(&format!("│   {untracked} ")),
+            name_cell(lines[0]).starts_with(&format!("│ {file_icon} a")),
             "{plain}"
         );
         assert!(
-            lines[1].starts_with(&format!("│     {file_icon}")),
+            name_cell(lines[0]).ends_with(&format!(" {untracked}")),
+            "{plain}"
+        );
+        assert!(
+            name_cell(lines[1]).starts_with(&format!("│ {file_icon} longname")),
             "{plain}"
         );
     }
@@ -785,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_lines_put_git_columns_before_tree_prefix() {
+    fn tree_lines_put_git_columns_after_name() {
         use crate::entry::{Entry, EntryMetadata};
         use crate::formatter::column_config::ColumnKey;
         use crate::git::GitStatus;
@@ -805,7 +896,7 @@ mod tests {
         let file_icon = crate::icons::get_icon_as(std::path::Path::new("a"), false);
         assert_eq!(
             strip_ansi(&output),
-            format!("  {untracked} ├── {file_icon} a\n")
+            format!("├── {file_icon} a {untracked}\n")
         );
     }
 
@@ -833,6 +924,46 @@ mod tests {
             }
         }
         assert_eq!(name.width(true), name.text(false).width());
+    }
+
+    #[test]
+    fn truncated_name_keeps_right_aligned_git_indicators() {
+        use crate::git::{GitChange, GitStatus};
+        let icon = crate::icons::get_icon_as(std::path::Path::new("x"), false);
+        let cell = Cell::Name {
+            tree_prefix: None,
+            icon: Some((Some("36"), icon)),
+            name: Cow::Borrowed("longfilename_modified_0123456789.txt"),
+            is_dir: false,
+            codes: None,
+            git: Some(GitStatus {
+                untracked: true,
+                tracked: Some(GitChange::Modified),
+            }),
+            target: None,
+        };
+        let modified = crate::icons::git_change_icon(GitChange::Modified);
+        let untracked = crate::icons::git_untracked_icon();
+        let suffix = format!(" {modified} {untracked}");
+        let suffix_width = TableFormatter::visible_width(&suffix);
+        let width = suffix_width + 8;
+        let mut out = String::new();
+        assert!(push_truncated_git(&mut out, &cell, false, width));
+        assert!(out.ends_with(&suffix), "{out:?}");
+        assert!(
+            out[..out.len() - suffix.len()].ends_with('…'),
+            "{out:?}"
+        );
+        assert!(TableFormatter::visible_width(&out) <= width, "{out:?}");
+
+        let mut fallback = String::new();
+        assert!(!push_truncated_git(
+            &mut fallback,
+            &cell,
+            false,
+            suffix_width
+        ));
+        assert!(fallback.is_empty());
     }
 
     #[test]
