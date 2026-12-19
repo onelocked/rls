@@ -1,6 +1,6 @@
 use crate::args::Args;
 use crate::entry::{Entry, EntryMetadata};
-use crate::formatter::{TableFormatter, column_config::ColumnKey};
+use crate::formatter::{TableFormatter, column_config::ColumnKey, escape_display};
 use crate::git;
 use crate::lister::{self, Dir};
 use crate::metadata;
@@ -69,7 +69,8 @@ pub fn list_directory(directory: &str, args: &Args, leading_blank: bool) -> Resu
 
     let all_ok = errors.is_empty();
     for (path, error) in errors {
-        eprintln!("rls: {}: {}", path.display(), error);
+        let shown = escape_display(path.to_string_lossy());
+        eprintln!("rls: {}: {}", shown, error);
     }
     Ok(all_ok)
 }

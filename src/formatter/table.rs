@@ -157,7 +157,7 @@ fn open_style(out: &mut String, codes: &str) {
     out.push('m');
 }
 
-fn escape_display<'a>(text: Cow<'a, str>) -> Cow<'a, str> {
+pub(crate) fn escape_display<'a>(text: Cow<'a, str>) -> Cow<'a, str> {
     if !text.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return text;
     }
