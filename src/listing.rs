@@ -9,7 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Result, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const PARALLEL_THRESHOLD: usize = 256;
 const MAX_THREADS: usize = 8;
@@ -23,22 +23,25 @@ const DEFAULT_COLUMNS: [ColumnKey; 6] = [
     ColumnKey::Group,
 ];
 
-pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
+pub fn list_directory(directory: &str, args: &Args, leading_blank: bool) -> Result<bool> {
     let path = Path::new(directory);
-    let git = if args.show_icons && args.show_git {
-        git::Repo::load(listing_context(directory))
-    } else {
-        None
-    };
-    let entries = if args.tree {
-        collect_tree(path, args, git.as_ref())?
+    let (entries, errors) = if args.tree {
+        collect_tree(path, args, || {
+            if args.show_icons && args.show_git {
+                git::Repo::load(listing_context(directory))
+            } else {
+                None
+            }
+        })?
     } else {
         let mut entries = collect_entries(path, args)?;
-        if let Some((repo, prefix)) = &git {
-            attach_git(&mut entries, repo, prefix);
+        if args.show_icons && args.show_git && !entries.is_empty() {
+            if let Some((repo, prefix)) = git::Repo::load(listing_context(directory)) {
+                attach_git(&mut entries, &repo, &prefix);
+            }
         }
         sort_entries(&mut entries, sort_options(args));
-        entries
+        (entries, Vec::new())
     };
 
     let column_count = if args.show_hidden {
@@ -53,13 +56,22 @@ pub fn list_directory(directory: &str, args: &Args) -> Result<()> {
         formatter.format(&entries)
     };
     if !output.is_empty() {
+        let stdout = std::io::stdout();
+        let mut stdout = stdout.lock();
+        if args.tree && leading_blank {
+            stdout.write_all(b"\n")?;
+        }
         if !args.tree {
             output.push('\n');
         }
-        std::io::stdout().lock().write_all(output.as_bytes())?;
+        stdout.write_all(output.as_bytes())?;
     }
 
-    Ok(())
+    let all_ok = errors.is_empty();
+    for (path, error) in errors {
+        eprintln!("rls: {}: {}", path.display(), error);
+    }
+    Ok(all_ok)
 }
 
 fn sort_options(args: &Args) -> SortOptions {
@@ -87,51 +99,61 @@ fn listing_context(directory: &str) -> &Path {
 fn collect_tree(
     directory: &Path,
     args: &Args,
-    git: Option<&(git::Repo, Vec<u8>)>,
-) -> Result<Vec<Entry>> {
-    let metadata = directory.symlink_metadata().ok();
-    if metadata.as_ref().is_some_and(|metadata| !metadata.is_dir()) {
+    load_git: impl FnOnce() -> Option<(git::Repo, Vec<u8>)>,
+) -> Result<(Vec<Entry>, Vec<(PathBuf, std::io::Error)>)> {
+    let metadata = directory.symlink_metadata()?;
+    if !metadata.is_dir() {
         let mut entries = collect_entries(directory, args)?;
-        if let Some((repo, prefix)) = git {
-            attach_git(&mut entries, repo, prefix);
+        if let Some((repo, prefix)) = load_git() {
+            attach_git(&mut entries, &repo, &prefix);
         }
-        return Ok(entries);
+        return Ok((entries, Vec::new()));
     }
 
+    let mut root_entries = collect_entries(directory, args)?;
+    let git = load_git();
     let mut entries = Vec::new();
-    if let Some(metadata) = metadata {
-        let mut root = Entry {
-            name: directory.as_os_str().to_owned(),
-            metadata: metadata::from_metadata(&metadata),
-            git_status: None,
-            tree_prefix: None,
-        };
-        if let Some((repo, prefix)) = git {
-            root.git_status = Some(repo.status_at(prefix).unwrap_or_default());
-        }
-        entries.push(root);
+    let mut root = Entry {
+        name: directory.as_os_str().to_owned(),
+        metadata: metadata::from_metadata(&metadata),
+        git_status: None,
+        tree_prefix: None,
+    };
+    if let Some((repo, prefix)) = &git {
+        root.git_status = Some(repo.status_at(prefix).unwrap_or_default());
     }
+    entries.push(root);
 
+    sort_entries(&mut root_entries, sort_options(args));
+    let git_slices = git.as_ref().map(|(repo, prefix)| (repo, prefix.as_slice()));
+    if let Some((repo, prefix)) = git_slices {
+        attach_git(&mut root_entries, repo, prefix);
+    }
     let mut ancestors = Vec::new();
-    let git = git.map(|(repo, prefix)| (repo, prefix.as_slice()));
-    collect_tree_dir(directory, args, git, 1, &mut ancestors, &mut entries)?;
-    Ok(entries)
+    let mut errors = Vec::new();
+    collect_tree_dir(
+        directory,
+        args,
+        git_slices,
+        root_entries,
+        1,
+        &mut ancestors,
+        &mut entries,
+        &mut errors,
+    );
+    Ok((entries, errors))
 }
 
 fn collect_tree_dir(
     directory: &Path,
     args: &Args,
     git: Option<(&git::Repo, &[u8])>,
+    entries: Vec<Entry>,
     depth: usize,
     ancestors: &mut Vec<bool>,
     out: &mut Vec<Entry>,
-) -> Result<()> {
-    let mut entries = collect_entries(directory, args)?;
-    sort_entries(&mut entries, sort_options(args));
-    if let Some((repo, prefix)) = git {
-        attach_git(&mut entries, repo, prefix);
-    }
-
+    errors: &mut Vec<(PathBuf, std::io::Error)>,
+) {
     let count = entries.len();
     let can_descend = args.tree_depth.is_none_or(|max| depth < max);
     for (idx, mut entry) in entries.into_iter().enumerate() {
@@ -149,26 +171,38 @@ fn collect_tree_dir(
         if is_dir && can_descend {
             let child = directory.join(&name);
             ancestors.push(!last);
-            match git {
-                Some((repo, parent_prefix)) => {
-                    let child_prefix = join_rel(parent_prefix, &name);
-                    collect_tree_dir(
-                        &child,
-                        args,
-                        Some((repo, &child_prefix)),
-                        depth + 1,
-                        ancestors,
-                        out,
-                    )?;
+            let child_prefix = git.map(|(_, parent_prefix)| join_rel(parent_prefix, &name));
+            let child_entries = match collect_entries(&child, args) {
+                Ok(mut child_entries) => {
+                    sort_entries(&mut child_entries, sort_options(args));
+                    if let (Some((repo, _)), Some(prefix)) = (git, &child_prefix) {
+                        attach_git(&mut child_entries, repo, prefix);
+                    }
+                    child_entries
                 }
-                None => {
-                    collect_tree_dir(&child, args, None, depth + 1, ancestors, out)?;
+                Err(error) => {
+                    errors.push((child, error));
+                    ancestors.pop();
+                    continue;
                 }
-            }
+            };
+            let child_git = match (git, &child_prefix) {
+                (Some((repo, _)), Some(prefix)) => Some((repo, prefix.as_slice())),
+                _ => None,
+            };
+            collect_tree_dir(
+                &child,
+                args,
+                child_git,
+                child_entries,
+                depth + 1,
+                ancestors,
+                out,
+                errors,
+            );
             ancestors.pop();
         }
     }
-    Ok(())
 }
 
 fn attach_git(entries: &mut [Entry], repo: &git::Repo, prefix: &[u8]) {
@@ -403,8 +437,9 @@ mod tests {
         args.tree = true;
         args.sort_dirs_first = true;
         let rows = |args: &Args| -> Vec<(String, String)> {
-            collect_tree(&dir, args, None)
+            collect_tree(&dir, args, || None)
                 .unwrap()
+                .0
                 .into_iter()
                 .map(|entry| {
                     (
@@ -471,7 +506,9 @@ mod tests {
         let repo = git::Repo::from_porcelain(
             b" M tracked.txt\0 M sub/changed.txt\0?? untracked/\0",
         );
-        let entries = collect_tree(&dir, &args, Some(&(repo, Vec::new()))).unwrap();
+        let entries = collect_tree(&dir, &args, move || Some((repo, Vec::new())))
+            .unwrap()
+            .0;
         let status = |name: &str| {
             entries
                 .iter()
@@ -499,5 +536,52 @@ mod tests {
         assert_eq!(status("child.txt"), untracked);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tree_child_errors_keep_the_entry_and_continue_siblings() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Root bypasses permission checks, so an unreadable directory is not unreadable there.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("rls-tree-errors-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a_bad")).unwrap();
+        fs::create_dir_all(dir.join("z_ok")).unwrap();
+        fs::write(dir.join("z_ok/child.txt"), "").unwrap();
+        fs::set_permissions(dir.join("a_bad"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut args = args_for(&dir);
+        args.tree = true;
+        args.sort_dirs_first = true;
+        let (entries, errors) = collect_tree(&dir, &args, || None).unwrap();
+        fs::set_permissions(dir.join("a_bad"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        let names: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.name.to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"a_bad".to_string()), "{names:?}");
+        assert!(names.contains(&"child.txt".to_string()), "{names:?}");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, dir.join("a_bad"));
+        assert_eq!(errors[0].1.kind(), std::io::ErrorKind::PermissionDenied);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tree_missing_root_errors_before_loading_git() {
+        let dir = std::env::temp_dir().join(format!("rls-tree-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut args = args_for(&dir);
+        args.tree = true;
+        let result = collect_tree(&dir, &args, || -> Option<(git::Repo, Vec<u8>)> {
+            panic!("git must not load for a missing root")
+        });
+        assert!(result.is_err());
     }
 }
