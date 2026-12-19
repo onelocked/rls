@@ -53,7 +53,7 @@ fn run() -> std::io::Result<bool> {
             if printed_any {
                 writeln!(stdout)?;
             }
-            writeln!(stdout, "{}:", directory)?;
+            writeln!(stdout, "{}:", escape_display(Cow::Borrowed(directory.as_str())))?;
         }
 
         match listing::list_directory(directory, &args, args.tree && printed_any) {
