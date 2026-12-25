@@ -5,6 +5,7 @@ pub struct Args {
     pub show_icons: bool,
     pub show_git: bool,
     pub no_color: bool,
+    pub force_colors: bool,
     pub show_hidden: bool,
     pub show_links: bool,
     pub sort_dirs_first: bool,
@@ -35,6 +36,7 @@ const HELP: &str = concat!(
     "                                 (--tree shows only dotfiles)\n",
     "      --show-links               Show symlink targets\n",
     "      --no-color                 Disable colored output\n",
+    "      --force-colors             Force colored output when not a terminal\n",
     "      --no-icons                 Hide icons\n",
     "      --git                      Show git status icons\n",
     "      --tree                     List directories recursively (names only)\n",
@@ -98,7 +100,8 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
     let mut directories = Vec::new();
     let mut positional_only = false;
     let mut no_color = false;
-    let mut show_icons = crate::tty::stdout_is_terminal();
+    let mut force_colors = false;
+    let mut show_icons = None;
     let mut show_git = false;
     let mut show_hidden = false;
     let mut show_links = false;
@@ -132,7 +135,8 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
             }
             match long {
                 "no-color" => no_color = true,
-                "no-icons" => show_icons = false,
+                "force-colors" => force_colors = true,
+                "no-icons" => show_icons = Some(false),
                 "git" => show_git = true,
                 "show-hidden" => show_hidden = true,
                 "show-links" => show_links = true,
@@ -176,9 +180,10 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
 
     ParseOutcome::Run(Args {
         directories,
-        show_icons,
+        show_icons: show_icons.unwrap_or(force_colors || crate::tty::stdout_is_terminal()),
         show_git,
         no_color,
+        force_colors,
         show_hidden,
         show_links,
         sort_dirs_first,
@@ -210,6 +215,7 @@ mod tests {
         assert_eq!(args.directories, ["."]);
         assert!(!args.show_git);
         assert!(!args.no_color);
+        assert!(!args.force_colors);
         assert!(!args.show_hidden);
         assert!(!args.show_links);
         assert!(args.sort_dirs_first);
@@ -253,6 +259,16 @@ mod tests {
         assert!(!run(&["--no-sort-case-sensitive"]).sort_case_sensitive);
         assert!(!run(&["--no-sort-natural"]).sort_natural);
         assert!(!run(&["--no-icons"]).show_icons);
+    }
+
+    #[test]
+    fn force_colors_enables_icons_unless_disabled() {
+        let args = run(&["--force-colors"]);
+        assert!(args.force_colors);
+        assert!(args.show_icons || crate::tty::stdout_is_terminal());
+
+        assert!(!run(&["--force-colors", "--no-icons"]).show_icons);
+        assert!(!run(&["--no-icons", "--force-colors"]).show_icons);
     }
 
     #[test]

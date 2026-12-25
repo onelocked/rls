@@ -354,6 +354,7 @@ mod tests {
             directories: vec![directory.to_string_lossy().into_owned()],
             show_icons: false,
             no_color: true,
+            force_colors: false,
             show_hidden: false,
             show_links: false,
             show_git: false,
