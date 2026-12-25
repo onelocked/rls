@@ -36,8 +36,9 @@ fn restore_default_sigpipe() {
 fn run() -> std::io::Result<bool> {
     let args = Args::parse();
 
-    let no_color =
-        args.no_color || std::env::var_os("NO_COLOR").is_some() || !tty::stdout_is_terminal();
+    let no_color = args.no_color
+        || (!args.force_colors
+            && (std::env::var_os("NO_COLOR").is_some() || !tty::stdout_is_terminal()));
     color::set_no_color(no_color);
     restore_default_sigpipe();
 
