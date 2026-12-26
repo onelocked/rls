@@ -33,12 +33,24 @@ fn restore_default_sigpipe() {
     }
 }
 
+fn resolve_no_color(
+    no_color: bool,
+    force_colors: bool,
+    env_no_color: bool,
+    stdout_is_terminal: bool,
+) -> bool {
+    no_color || (!force_colors && (env_no_color || !stdout_is_terminal))
+}
+
 fn run() -> std::io::Result<bool> {
     let args = Args::parse();
 
-    let no_color = args.no_color
-        || (!args.force_colors
-            && (std::env::var_os("NO_COLOR").is_some() || !tty::stdout_is_terminal()));
+    let no_color = resolve_no_color(
+        args.no_color,
+        args.force_colors,
+        std::env::var_os("NO_COLOR").is_some(),
+        tty::stdout_is_terminal(),
+    );
     color::set_no_color(no_color);
     restore_default_sigpipe();
 
@@ -77,4 +89,38 @@ fn run() -> std::io::Result<bool> {
     }
 
     Ok(all_ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_no_color_defaults_to_color_on_tty_with_no_env() {
+        assert!(!resolve_no_color(false, false, false, true));
+    }
+
+    #[test]
+    fn resolve_no_color_disables_color_for_non_tty_without_force() {
+        assert!(resolve_no_color(false, false, false, false));
+    }
+
+    #[test]
+    fn resolve_no_color_respects_no_color_env() {
+        assert!(resolve_no_color(false, false, true, true));
+        assert!(resolve_no_color(false, false, true, false));
+    }
+
+    #[test]
+    fn resolve_no_color_force_colors_overrides_env_and_non_tty() {
+        assert!(!resolve_no_color(false, true, false, false));
+        assert!(!resolve_no_color(false, true, true, false));
+        assert!(!resolve_no_color(false, true, true, true));
+    }
+
+    #[test]
+    fn resolve_no_color_no_color_flag_wins_over_force_colors() {
+        assert!(resolve_no_color(true, true, false, false));
+        assert!(resolve_no_color(true, true, false, true));
+    }
 }
