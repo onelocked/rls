@@ -265,7 +265,7 @@ mod tests {
     fn force_colors_enables_icons_unless_disabled() {
         let args = run(&["--force-color"]);
         assert!(args.force_colors);
-        assert!(args.show_icons || crate::tty::stdout_is_terminal());
+        assert!(args.show_icons);
 
         assert!(!run(&["--force-color", "--no-icons"]).show_icons);
         assert!(!run(&["--no-icons", "--force-color"]).show_icons);
