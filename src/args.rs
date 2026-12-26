@@ -36,7 +36,7 @@ const HELP: &str = concat!(
     "                                 (--tree shows only dotfiles)\n",
     "      --show-links               Show symlink targets\n",
     "      --no-color                 Disable colored output\n",
-    "      --force-colors             Force colored output when not a terminal\n",
+    "      --force-color              Force colored output when not a terminal\n",
     "      --no-icons                 Hide icons\n",
     "      --git                      Show git status icons\n",
     "      --tree                     List directories recursively (names only)\n",
@@ -135,7 +135,7 @@ fn parse_from<I: IntoIterator<Item = OsString>>(args: I) -> ParseOutcome {
             }
             match long {
                 "no-color" => no_color = true,
-                "force-colors" => force_colors = true,
+                "force-color" => force_colors = true,
                 "no-icons" => show_icons = Some(false),
                 "git" => show_git = true,
                 "show-hidden" => show_hidden = true,
@@ -263,12 +263,12 @@ mod tests {
 
     #[test]
     fn force_colors_enables_icons_unless_disabled() {
-        let args = run(&["--force-colors"]);
+        let args = run(&["--force-color"]);
         assert!(args.force_colors);
         assert!(args.show_icons || crate::tty::stdout_is_terminal());
 
-        assert!(!run(&["--force-colors", "--no-icons"]).show_icons);
-        assert!(!run(&["--no-icons", "--force-colors"]).show_icons);
+        assert!(!run(&["--force-color", "--no-icons"]).show_icons);
+        assert!(!run(&["--no-icons", "--force-color"]).show_icons);
     }
 
     #[test]

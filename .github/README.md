@@ -32,7 +32,7 @@ rls -a               # show hidden files, plus user/group columns
 rls --show-links     # show symlink targets
 rls --no-icons       # plain output
 rls --no-color       # no ANSI colors
-rls --force-colors   # colors and icons even when piped
+rls --force-color    # colors and icons even when piped
 rls --git            # show git status icons (requires icons)
 ```
 
