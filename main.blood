@@ -33,7 +33,11 @@ fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, st
         }
     }
     let is_tty: bool = std.sys.Stdio.is_tty(1i32)
-    let outcome: ParseOutcome = if first_arg is .Some(arg) && std.sys.Env.arg(1).is_none()
+    let outcome: ParseOutcome = if first_arg is .None {
+        let dirs: Vec<str> = Vec.with_capacity<str>(1u64)
+        dirs.push(".")
+        ParseOutcome.Run(Args { directories: dirs, show_icons: is_tty })
+    } else if first_arg is .Some(arg) && std.sys.Env.arg(1).is_none()
         && (arg == "-" || !arg.starts_with("-")) {
         let dirs: Vec<str> = Vec.with_capacity<str>(1u64)
         dirs.push(arg)

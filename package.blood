@@ -3,5 +3,8 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "rls.main"
-    ffi: Ffi { symbols: ["readlink"] }
+    ffi: Ffi {
+        symbols: ["readlink"]
+        common: Link { c_sources: ["single.c"] }
+    }
 }

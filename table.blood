@@ -786,7 +786,7 @@ priv fn table_push_cell_runs(mut out: str, cell: TableCell, colour: bool) {
     }
 }
 
-pub fn TableFormatter.shrink_to_budget(mut widths: Vec<u64>, budget: u64) {
+pub fn TableFormatter.shrink_to_budget(mut widths: [u64], budget: u64) {
     let total: u64 = 0u64
     let i: u64 = 0u64
     while i < widths.len() {
@@ -1018,10 +1018,10 @@ priv fn table_push_direct_cell(mut out: str, mut fmt: TableFormatter, entry: Ent
     }
 }
 
-priv fn table_push_header(headers: Vec<str>, widths: Vec<u64>, colored_pipe: str, colour: bool, mut out: str) {
+priv fn table_push_header(headers: [str], widths: [u64], count: u64, colored_pipe: str, colour: bool, mut out: str) {
     out.push(colored_pipe)
     let i: u64 = 0u64
-    while i < widths.len() {
+    while i < count {
         let width: u64 = widths[i]
         let title: str = TableFormatter.truncate_cell(headers[i], width)
         out.push(" ")
@@ -1037,14 +1037,14 @@ priv fn table_push_header(headers: Vec<str>, widths: Vec<u64>, colored_pipe: str
     out.push("\n")
 }
 
-priv fn table_push_border(mut out: str, left: str, join: str, right: str, widths: Vec<u64>, colour: bool) {
+priv fn table_push_border(mut out: str, left: str, join: str, right: str, widths: [u64], count: u64, colour: bool) {
     let styled: bool = push_style(mut out, PALETTE_BORDER, colour)
     out.push(left)
     let i: u64 = 0u64
-    while i < widths.len() {
-        let count: u64 = widths[i] + TABLE_PADDING * 2u64
-        table_push_dashes(mut out, count)
-        if i + 1u64 < widths.len() { out.push(join) }
+    while i < count {
+        let dashes: u64 = widths[i] + TABLE_PADDING * 2u64
+        table_push_dashes(mut out, dashes)
+        if i + 1u64 < count { out.push(join) }
         i += 1u64
     }
     out.push(right)
@@ -1055,14 +1055,14 @@ pub fn TableFormatter.format(mut fmt: TableFormatter, files: [Entry], colour: bo
     if files.len() == 0u64 { return "" }
     fmt.last_perm_mode = .None
     let columns: [ColumnKey; 6] = fmt.columns
-    let headers: Vec<str> = []
-    let widths: Vec<u64> = []
+    let headers: [str; 6] = ["", "", "", "", "", ""]
+    let widths: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
     let ci: u64 = 0u64
     while ci < fmt.column_count {
         let header: str = ColumnKey.header_label(columns[ci])
         let header_width: u64 = TableFormatter.visible_width(header)
-        headers.push(header)
-        widths.push(header_width)
+        headers[ci] = header
+        widths[ci] = header_width
         ci += 1u64
     }
     let row_widths: Vec<[u64; 6]> = Vec.with_capacity<[u64; 6]>(files.len())
@@ -1119,10 +1119,10 @@ pub fn TableFormatter.format(mut fmt: TableFormatter, files: [Entry], colour: bo
     let per_line: u64 = content_bytes.saturating_add(fmt.column_count.saturating_mul(16u64)).saturating_add(16u64)
     let line_count: u64 = files.len().saturating_add(5u64)
     let output: str = std.text.with_capacity(per_line.saturating_mul(line_count))
-    table_push_border(mut output, "┌", "┬", "┐", widths, colour)
+    table_push_border(mut output, "┌", "┬", "┐", widths, fmt.column_count, colour)
     output.push("\n")
-    table_push_header(headers, widths, colored_pipe, colour, mut output)
-    table_push_border(mut output, "├", "┼", "┤", widths, colour)
+    table_push_header(headers, widths, fmt.column_count, colored_pipe, colour, mut output)
+    table_push_border(mut output, "├", "┼", "┤", widths, fmt.column_count, colour)
     output.push("\n")
     let file_idx: u64 = 0u64
     for entry in files {
@@ -1172,7 +1172,7 @@ pub fn TableFormatter.format(mut fmt: TableFormatter, files: [Entry], colour: bo
         output.push("\n")
         file_idx += 1u64
     }
-    table_push_border(mut output, "└", "┴", "┘", widths, colour)
+    table_push_border(mut output, "└", "┴", "┘", widths, fmt.column_count, colour)
     output.push("\n")
     output
 }

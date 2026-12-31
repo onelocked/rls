@@ -132,23 +132,27 @@ fails { std.sys.IoError } {
 pub fn collect_entries(path: str, args: Args) -> Vec<Entry>
 needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
 fails { std.sys.IoError } {
-    let single: Option<std.sys.CStat> = match try std.os.lstat(path) {
-        .Ok(st) => {
-            if std.sys.stat_meta(st).kind is std.sys.FileKind.Dir { .None } else { .Some(st) }
-        },
-        .Err(_) => .None,
+    let single: Option<std.sys.CStat> = if path == "." || path == ".." {
+        .None
+    } else {
+        match try std.os.lstat(path) {
+            .Ok(st) => {
+                if std.sys.stat_meta(st).kind is std.sys.FileKind.Dir { .None } else { .Some(st) }
+            },
+            .Err(_) => .None,
+        }
     }
     if single is .Some(st) {
         let name: str = std.path.file_name(path) ?? path.clone()
         let meta: EntryMetadata = listing_metadata_from_stat(st)
         if args.show_links && meta.is_symlink {
-            let raw_path: Vec<u8> = std.bytes.of_str(path)
-            meta.link_target = listing_read_link_raw(raw_path.view_of())
+            let raw_path: [u8] = path
+            meta.link_target = listing_read_link_raw(raw_path)
         }
         return [Entry { name, metadata: meta }]
     }
-    let directory_raw: Vec<u8> = std.bytes.of_str(path)
-    listing_collect_dir(directory_raw.view_of(), path, args.show_hidden, args.show_links)?
+    let directory_raw: [u8] = path
+    listing_collect_dir(directory_raw, path, args.show_hidden, args.show_links)?
 }
 
 priv fn listing_collect_dir(
@@ -177,27 +181,71 @@ priv fn listing_collect_dir_plan(
     let listed: ListingRawNames = listing_list_raw_names(borrowed, display)?
     let names_buf: [u8] = listed.buf.view_of()
     let spans: [ListingNameSpan] = listed.spans.view_of()
+    let n: u64 = spans.len()
+    if n < LISTING_PARALLEL_STAT_THRESHOLD || !listing_spans_need_stat(names_buf, spans, show_hidden, plan) {
+        return listing_collect_entries_direct(directory_raw, borrowed, names_buf, spans, show_hidden, show_links, plan)
+    }
     let raw_stats: Vec<ListingRawStat> = listing_stat_all(borrowed, names_buf, spans, show_hidden, plan)
-    let entries: Vec<Entry> = Vec.with_capacity<Entry>(spans.len())
+    let entries: Vec<Entry> = Vec.with_capacity<Entry>(n)
     for raw in move raw_stats {
         let span: ListingNameSpan = spans[raw.span_index]
         let raw_name: [u8] = names_buf[span.start..span.start + span.len]
-        let meta: EntryMetadata = listing_metadata_from_raw(raw)
-        if show_links && meta.is_symlink {
-            let full_raw: Vec<u8> = listing_raw_join(directory_raw, raw_name)
-            meta.link_target = listing_read_link_raw(full_raw.view_of())
-        }
-        let decoded: Result<str, std.Malformed> = try std.bytes.to_str(raw_name)
-        match decoded {
-            .Ok(name) => entries.push(Entry { name: name, metadata: meta }),
-            .Err(_) => {
-                let name: str = std.text.from_utf8_lossy(raw_name)
-                let raw_vec: Vec<u8> = raw_name.to_vec()
-                entries.push(Entry { name: name, raw_name: raw_vec, metadata: meta })
-            },
-        }
+        listing_push_entry(mut entries, directory_raw, raw_name, raw, show_links)
     }
     entries
+}
+
+priv fn listing_collect_entries_direct(
+    directory_raw: [u8],
+    dir: std.os.BorrowedDirFd,
+    names_buf: [u8],
+    spans: [ListingNameSpan],
+    show_hidden: bool,
+    show_links: bool,
+    plan: ListingStatPlan,
+) -> Vec<Entry>
+needs { std.os.Libc, ListingReadlinkSys }
+{
+    let entries: Vec<Entry> = Vec.with_capacity<Entry>(spans.len())
+    for i in 0..spans.len() {
+        let span: ListingNameSpan = spans[i]
+        let raw_name: [u8] = names_buf[span.start..span.start + span.len]
+        if !show_hidden && raw_name.len() > 0u64 && raw_name[0] == '.' { continue }
+        let raw: ListingRawStat = if listing_dirent_kind_sufficient(span.raw_kind, plan) {
+            listing_raw_stat_from_dirent(i, span.raw_kind)
+        } else {
+            let st: std.sys.CStat = match try dir.fstatat_bytes(raw_name, std.os.AT_SYMLINK_NOFOLLOW) {
+                .Ok(st) => st,
+                .Err(_) => continue,
+            }
+            listing_raw_stat_from_cstat(i, st)
+        }
+        listing_push_entry(mut entries, directory_raw, raw_name, raw, show_links)
+    }
+    entries
+}
+
+priv fn listing_push_entry(
+    mut entries: Vec<Entry>,
+    directory_raw: [u8],
+    raw_name: [u8],
+    raw: ListingRawStat,
+    show_links: bool,
+) needs { ListingReadlinkSys } {
+    let meta: EntryMetadata = listing_metadata_from_raw(raw)
+    if show_links && meta.is_symlink {
+        let full_raw: Vec<u8> = listing_raw_join(directory_raw, raw_name)
+        meta.link_target = listing_read_link_raw(full_raw.view_of())
+    }
+    let decoded: Result<str, std.Malformed> = try std.bytes.to_str(raw_name)
+    match decoded {
+        .Ok(name) => entries.push(Entry { name: name, metadata: meta }),
+        .Err(_) => {
+            let name: str = std.text.from_utf8_lossy(raw_name)
+            let raw_vec: Vec<u8> = raw_name.to_vec()
+            entries.push(Entry { name: name, raw_name: raw_vec, metadata: meta })
+        },
+    }
 }
 
 priv fn listing_dirent_kind_sufficient(raw_kind: u8, plan: ListingStatPlan) -> bool {
@@ -347,49 +395,75 @@ priv fn listing_metadata_from_raw(raw: ListingRawStat) -> EntryMetadata {
     }
 }
 
+priv fn listing_parse_dirents(view: [u8], total: u64, mut names_buf: Vec<u8>, mut spans: Vec<ListingNameSpan>) {
+    let offset: u64 = 0u64
+    while offset < total {
+        if total - offset < 19u64 { break }
+        let reclen: u64 = view[offset + 16u64].to_u64() | (view[offset + 17u64].to_u64() << 8u64)
+        if reclen < 19u64 || reclen > total - offset { break }
+        let name_start: u64 = offset + 19u64
+        let nul: u64 = std.bytes.find_byte(view, name_start, offset + reclen, 0u8)
+        let name_end: u64 = if nul < offset + reclen { nul } else { offset + reclen }
+        let namelen: u64 = name_end - name_start
+        if namelen > 0u64 {
+            let first: u8 = view[name_start]
+            let is_dot: bool = (namelen == 1u64 && first == '.')
+                || (namelen == 2u64 && first == '.' && view[name_start + 1u64] == '.')
+            if !is_dot {
+                let start: u64 = names_buf.len()
+                names_buf.push_bytes(view[name_start..name_end])
+                spans.push(ListingNameSpan { start: start, len: namelen, raw_kind: view[offset + 18u64] })
+            }
+        }
+        offset += reclen
+    }
+}
+
 priv fn listing_list_raw_names(
     dir: std.os.BorrowedDirFd,
     display: str,
 ) -> ListingRawNames needs { std.os.FdAtSys } fails { std.sys.IoError } {
-    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
-    let buf_len: u64 = 4096u64
     let names_buf: Vec<u8> = Vec.new()
     let spans: Vec<ListingNameSpan> = Vec.new()
-    loop {
-        let n: i64 = try {
-            std.os.getdents64(dir.raw_fd(), mut buf.items.slice_mut(0u64, buf_len))?
-        } catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, display),
-        }
-        if n <= 0i64 { break }
-        let total: u64 = n.to_u64()
+    let stack_buf: [u8; 4096] = [0u8; 4096]
+    
+    let n0: i64 = try {
+        std.os.getdents64(dir.raw_fd(), mut stack_buf)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, display),
+    }
+    if n0 > 0i64 {
+        let total: u64 = n0.to_u64()
         names_buf.reserve(total)
         spans.reserve(total / 24u64 + 1u64)
-        let view: [u8] = buf.view_of()
-        let offset: u64 = 0u64
-        while offset < total {
-            if total - offset < 19u64 { break }
-            let reclen: u64 = view[offset + 16u64].to_u64() | (view[offset + 17u64].to_u64() << 8u64)
-            if reclen < 19u64 || reclen > total - offset { break }
-            let name_start: u64 = offset + 19u64
-            let nul: u64 = std.bytes.find_byte(view, name_start, offset + reclen, 0u8)
-            let name_end: u64 = if nul < offset + reclen { nul } else { offset + reclen }
-            let namelen: u64 = name_end - name_start
-            if namelen > 0u64 {
-                let first: u8 = view[name_start]
-                let is_dot: bool = (namelen == 1u64 && first == '.')
-                    || (namelen == 2u64 && first == '.' && view[name_start + 1u64] == '.')
-                if !is_dot {
-                    let start: u64 = names_buf.len()
-                    names_buf.push_bytes(view[name_start..name_end])
-                    spans.push(ListingNameSpan { start: start, len: namelen, raw_kind: view[offset + 18u64] })
+        listing_parse_dirents(stack_buf[0u64..total], total, mut names_buf, mut spans)
+        if total == 4096u64 {
+            let buf: Vec<u8> = Vec.filled<u8>(32768u64, 0u8)
+            loop {
+                let n: i64 = try {
+                    std.os.getdents64(dir.raw_fd(), mut buf.items.slice_mut(0u64, 32768u64))?
+                } catch {
+                    std.os.Errno { code } => fail std.sys.io_of(code, display),
                 }
+                if n <= 0i64 { break }
+                let chunk: u64 = n.to_u64()
+                names_buf.reserve(chunk)
+                spans.reserve(chunk / 24u64 + 1u64)
+                listing_parse_dirents(buf.view_of(), chunk, mut names_buf, mut spans)
             }
-            offset += reclen
-        }
-        if total == buf_len && buf_len < 32768u64 {
-            buf = Vec.filled<u8>(32768u64, 0u8)
-            buf_len = 32768u64
+        } else {
+            loop {
+                let n: i64 = try {
+                    std.os.getdents64(dir.raw_fd(), mut stack_buf)?
+                } catch {
+                    std.os.Errno { code } => fail std.sys.io_of(code, display),
+                }
+                if n <= 0i64 { break }
+                let chunk: u64 = n.to_u64()
+                names_buf.reserve(chunk)
+                spans.reserve(chunk / 24u64 + 1u64)
+                listing_parse_dirents(stack_buf[0u64..chunk], chunk, mut names_buf, mut spans)
+            }
         }
     }
     ListingRawNames { buf: names_buf, spans: spans }
