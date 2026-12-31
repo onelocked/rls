@@ -1,0 +1,233 @@
+namespace rls
+
+@derive(Copy)
+pub struct SortOptions {
+    pub dirs_first: bool = false,
+    pub case_sensitive: bool = false,
+    pub natural: bool = false,
+}
+
+priv struct SorterKeyedEntry {
+    key: str
+    entry: Entry
+}
+
+pub fn sort_entries(mut entries: Vec<Entry>, options: SortOptions) {
+    if entries.len() < 2 {
+        return
+    }
+    let dirs_first: bool = options.dirs_first
+    let natural: bool = options.natural
+    let any_foldable: bool = false
+    if !options.case_sensitive {
+        for entry in entries {
+            if sorter_name_needs_fold(entry.name) {
+                any_foldable = true
+                break
+            }
+        }
+    }
+    if options.case_sensitive || !any_foldable {
+        let any_raw: bool = for entry in entries {
+            if entry.raw_name.len() > 0u64 { break true }
+        } else { false }
+        let any_dir: bool = for entry in entries {
+            if entry.metadata.is_dir { break true }
+        } else { false }
+        if !any_raw {
+            if dirs_first && any_dir {
+                if natural {
+                    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                        let by_group: std.Ordering = sorter_dirs_first_cmp(a.metadata.is_dir, b.metadata.is_dir)
+                        if by_group is std.Ordering.Equal {
+                            natural_cmp(a.name, b.name)
+                        } else {
+                            by_group
+                        }
+                    })
+                } else {
+                    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                        let by_group: std.Ordering = sorter_dirs_first_cmp(a.metadata.is_dir, b.metadata.is_dir)
+                        if by_group is std.Ordering.Equal {
+                            std.bytes.cmp(a.name, b.name)
+                        } else {
+                            by_group
+                        }
+                    })
+                }
+            } else if natural {
+                entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                    natural_cmp(a.name, b.name)
+                })
+            } else {
+                entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                    std.bytes.cmp(a.name, b.name)
+                })
+            }
+        } else {
+            if dirs_first && any_dir {
+                if natural {
+                    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                        let by_group: std.Ordering = sorter_dirs_first_cmp(a.metadata.is_dir, b.metadata.is_dir)
+                        if by_group is std.Ordering.Equal {
+                            let na: [u8] = if a.raw_name.len() > 0u64 { a.raw_name.view_of() } else { a.name }
+                            let nb: [u8] = if b.raw_name.len() > 0u64 { b.raw_name.view_of() } else { b.name }
+                            natural_cmp(na, nb)
+                        } else {
+                            by_group
+                        }
+                    })
+                } else {
+                    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                        let by_group: std.Ordering = sorter_dirs_first_cmp(a.metadata.is_dir, b.metadata.is_dir)
+                        if by_group is std.Ordering.Equal {
+                            let na: [u8] = if a.raw_name.len() > 0u64 { a.raw_name.view_of() } else { a.name }
+                            let nb: [u8] = if b.raw_name.len() > 0u64 { b.raw_name.view_of() } else { b.name }
+                            std.bytes.cmp(na, nb)
+                        } else {
+                            by_group
+                        }
+                    })
+                }
+            } else if natural {
+                entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                    let na: [u8] = if a.raw_name.len() > 0u64 { a.raw_name.view_of() } else { a.name }
+                    let nb: [u8] = if b.raw_name.len() > 0u64 { b.raw_name.view_of() } else { b.name }
+                    natural_cmp(na, nb)
+                })
+            } else {
+                entries.sort_by(|a: Entry, b: Entry| -> std.Ordering {
+                    let na: [u8] = if a.raw_name.len() > 0u64 { a.raw_name.view_of() } else { a.name }
+                    let nb: [u8] = if b.raw_name.len() > 0u64 { b.raw_name.view_of() } else { b.name }
+                    std.bytes.cmp(na, nb)
+                })
+            }
+        }
+    } else {
+        let old: Vec<Entry> = std.mem.replace(mut entries, Vec.new<Entry>())
+        let keyed: Vec<SorterKeyedEntry> = Vec.with_capacity(old.len())
+        for entry in move old {
+            let key: str = if sorter_name_needs_fold(entry.name) {
+                std.text.lower(entry.name)
+            } else {
+                entry.name.clone()
+            }
+            keyed.push(SorterKeyedEntry { key, entry })
+        }
+        keyed.sort_by(|a: SorterKeyedEntry, b: SorterKeyedEntry| -> std.Ordering {
+            let by_group: std.Ordering = sorter_group_cmp(a.entry.metadata.is_dir, b.entry.metadata.is_dir, dirs_first)
+            let by_key: std.Ordering = if natural {
+                natural_cmp(a.key, b.key)
+            } else {
+                std.bytes.cmp(a.key, b.key)
+            }
+            let ra: [u8] = if a.entry.raw_name.len() > 0u64 { a.entry.raw_name.view_of() } else { a.entry.name }
+            let rb: [u8] = if b.entry.raw_name.len() > 0u64 { b.entry.raw_name.view_of() } else { b.entry.name }
+            by_group.then(by_key).then(std.bytes.cmp(ra, rb))
+        })
+        for item in move keyed {
+            let SorterKeyedEntry { entry, .. } = move item
+            entries.push(entry)
+        }
+    }
+}
+
+priv fn sorter_dirs_first_cmp(a_is_dir: bool, b_is_dir: bool) -> std.Ordering {
+    if a_is_dir == b_is_dir {
+        std.Ordering.Equal
+    } else if a_is_dir {
+        std.Ordering.Less
+    } else {
+        std.Ordering.Greater
+    }
+}
+
+priv fn sorter_group_cmp(a_is_dir: bool, b_is_dir: bool, dirs_first: bool) -> std.Ordering {
+    if !dirs_first || a_is_dir == b_is_dir {
+        std.Ordering.Equal
+    } else if a_is_dir {
+        std.Ordering.Less
+    } else {
+        std.Ordering.Greater
+    }
+}
+
+priv fn sorter_char_needs_fold(c: u32) -> bool {
+    let ch: std.text.Char = std.text.Char(c)
+    std.text.lower_char(ch) != ch
+}
+
+priv fn sorter_name_needs_fold(name: str) -> bool {
+    for c: u32 in name.chars() {
+        if sorter_char_needs_fold(c) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn natural_cmp(a: [u8], b: [u8]) -> std.Ordering {
+    let a_len: u64 = a.len()
+    let b_len: u64 = b.len()
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a_len && j < b_len {
+        let ca: u8 = a[i]
+        let cb: u8 = b[j]
+        if sorter_is_digit(ca) && sorter_is_digit(cb) {
+            let a_start: u64 = i
+            let b_start: u64 = j
+            let a_end: u64 = i + 1u64
+            while a_end < a_len && sorter_is_digit(a[a_end]) {
+                a_end += 1u64
+            }
+            let b_end: u64 = j + 1u64
+            while b_end < b_len && sorter_is_digit(b[b_end]) {
+                b_end += 1u64
+            }
+            let a_trim: u64 = a_start
+            while a_trim < a_end && a[a_trim] == '0' {
+                a_trim += 1u64
+            }
+            let b_trim: u64 = b_start
+            while b_trim < b_end && b[b_trim] == '0' {
+                b_trim += 1u64
+            }
+            let a_dlen: u64 = a_end - a_trim
+            let b_dlen: u64 = b_end - b_trim
+            if a_dlen != b_dlen {
+                return if a_dlen < b_dlen { std.Ordering.Less } else { std.Ordering.Greater }
+            }
+            let by_digits: std.Ordering = std.bytes.cmp(a[a_trim..a_end], b[b_trim..b_end])
+            if !(by_digits is std.Ordering.Equal) {
+                return by_digits
+            }
+            let a_run: u64 = a_end - a_start
+            let b_run: u64 = b_end - b_start
+            if a_run != b_run {
+                return if a_run < b_run { std.Ordering.Less } else { std.Ordering.Greater }
+            }
+            i = a_end
+            j = b_end
+        } else {
+            if ca != cb {
+                return if ca < cb { std.Ordering.Less } else { std.Ordering.Greater }
+            }
+            i += 1u64
+            j += 1u64
+        }
+    }
+    let a_rem: u64 = a_len - i
+    let b_rem: u64 = b_len - j
+    if a_rem == b_rem {
+        std.Ordering.Equal
+    } else if a_rem < b_rem {
+        std.Ordering.Less
+    } else {
+        std.Ordering.Greater
+    }
+}
+
+priv fn sorter_is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}

@@ -1,0 +1,249 @@
+namespace rls
+
+priv fn args_run_with(args: [str], show_icons: bool) -> Args {
+    match parse_from(args, show_icons) {
+        .Run(value) => value,
+        _ => {
+            assert false
+            Args {}
+        }
+    }
+}
+
+priv fn args_run(args: [str]) -> Args {
+    args_run_with(args, false)
+}
+
+priv fn args_invalid_message(args: [str]) -> str {
+    match parse_from(args, false) {
+        .InvalidValue(message) => message,
+        _ => "",
+    }
+}
+
+priv fn args_unexpected_message(args: [str]) -> str {
+    match parse_from(args, false) {
+        .Unexpected(text) => text,
+        _ => "",
+    }
+}
+
+test "args: defaults to the current directory" {
+    assert args_run([]).directories == ["."]
+}
+
+test "args: defaults leave git status off" {
+    assert !(args_run([]).show_git)
+}
+
+test "args: defaults leave color enabled" {
+    assert !(args_run([]).no_color)
+}
+
+test "args: defaults hide dotfiles" {
+    assert !(args_run([]).show_hidden)
+}
+
+test "args: defaults hide symlink targets" {
+    assert !(args_run([]).show_links)
+}
+
+test "args: defaults group directories first" {
+    assert args_run([]).sort_dirs_first
+}
+
+test "args: defaults sort names case-sensitively" {
+    assert args_run([]).sort_case_sensitive
+}
+
+test "args: defaults sort names naturally" {
+    assert args_run([]).sort_natural
+}
+
+test "args: defaults keep tree mode off" {
+    assert !(args_run([]).tree)
+}
+
+test "args: defaults have no tree depth" {
+    assert args_run([]).tree_depth is .None
+}
+
+test "args: show icons follows the terminal default" {
+    assert args_run_with([], true).show_icons
+}
+
+test "args: show icons stays off when the terminal default is off" {
+    assert !(args_run([]).show_icons)
+}
+
+test "args: --no-icons turns icons off even on a terminal" {
+    assert !(args_run_with(["--no-icons"], true).show_icons)
+}
+
+test "args: --no-icons disables icons" {
+    assert !(args_run(["--no-icons"]).show_icons)
+}
+
+test "args: --tree enables tree mode" {
+    assert args_run(["--tree"]).tree
+}
+
+test "args: --tree leaves the depth unset" {
+    assert args_run(["--tree"]).tree_depth is .None
+}
+
+test "args: --tree-depth N implies tree mode" {
+    assert args_run(["--tree-depth", "2"]).tree
+}
+
+test "args: --tree-depth N parses the depth" {
+    assert args_run(["--tree-depth", "2"]).tree_depth == Option.Some(2u64)
+}
+
+test "args: --tree-depth=N implies tree mode" {
+    assert args_run(["--tree-depth=3"]).tree
+}
+
+test "args: --tree-depth=N parses the depth" {
+    assert args_run(["--tree-depth=3"]).tree_depth == Option.Some(3u64)
+}
+
+test "args: --tree-depth rejects zero" {
+    assert parse_from(["--tree-depth", "0"], false) is .InvalidValue(_)
+}
+
+test "args: --tree-depth rejects non-numeric text" {
+    assert parse_from(["--tree-depth", "x"], false) is .InvalidValue(_)
+}
+
+test "args: --tree-depth without a value is invalid" {
+    assert parse_from(["--tree-depth"], false) is .InvalidValue(_)
+}
+
+test "args: --tree-depth=0 is invalid" {
+    assert parse_from(["--tree-depth=0"], false) is .InvalidValue(_)
+}
+
+test "args: --tree-depth zero reports the exact message" {
+    assert args_invalid_message(["--tree-depth", "0"]) == "invalid value '0' for '--tree-depth'"
+}
+
+test "args: --tree-depth non-numeric reports the exact message" {
+    assert args_invalid_message(["--tree-depth", "x"]) == "invalid value 'x' for '--tree-depth'"
+}
+
+test "args: --tree-depth missing value reports the exact message" {
+    assert args_invalid_message(["--tree-depth"]) == "missing value for '--tree-depth'"
+}
+
+test "args: --tree-depth= invalid value reports the exact message" {
+    assert args_invalid_message(["--tree-depth=zero"]) == "invalid value 'zero' for '--tree-depth'"
+}
+
+test "args: --tree-depth flags an out-of-range value" {
+    assert args_invalid_message(["--tree-depth", "18446744073709551616"]) == "invalid value '18446744073709551616' for '--tree-depth'"
+}
+
+test "args: --tree-depth accepts values beyond 32 bits" {
+    assert args_run(["--tree-depth=4294967296"]).tree_depth == Option.Some(4294967296u64)
+}
+
+test "args: --tree-depth takes the next argument even if it looks like a flag" {
+    assert args_invalid_message(["--tree-depth", "-a"]) == "invalid value '-a' for '--tree-depth'"
+}
+
+test "args: --no-sort-dirs-first disables directory grouping" {
+    assert !(args_run(["--no-sort-dirs-first"]).sort_dirs_first)
+}
+
+test "args: --no-sort-case-sensitive disables case-sensitive sorting" {
+    assert !(args_run(["--no-sort-case-sensitive"]).sort_case_sensitive)
+}
+
+test "args: --no-sort-natural disables natural sorting" {
+    assert !(args_run(["--no-sort-natural"]).sort_natural)
+}
+
+test "args: --git enables git status" {
+    assert args_run(["--git"]).show_git
+}
+
+test "args: --show-hidden enables hidden entries" {
+    assert args_run(["--show-hidden"]).show_hidden
+}
+
+test "args: -a enables hidden entries" {
+    assert args_run(["-a"]).show_hidden
+}
+
+test "args: -a leaves symlink targets off" {
+    assert !(args_run(["-a"]).show_links)
+}
+
+test "args: --show-links enables symlink targets" {
+    assert args_run(["--show-links"]).show_links
+}
+
+test "args: --show-links leaves hidden entries off" {
+    assert !(args_run(["--show-links"]).show_hidden)
+}
+
+test "args: -h prints help" {
+    assert parse_from(["-h"], false) is .Help
+}
+
+test "args: -V prints version" {
+    assert parse_from(["-V"], false) is .Version
+}
+
+test "args: -x is an unexpected argument" {
+    assert parse_from(["-x"], false) is .Unexpected(_)
+}
+
+test "args: clustered short flags ending in h print help" {
+    assert parse_from(["-ah"], false) is .Help
+}
+
+test "args: clustered short flags ending in V print version" {
+    assert parse_from(["-aV"], false) is .Version
+}
+
+test "args: clustered unknown short flag reports the whole argument" {
+    assert args_unexpected_message(["-ax"]) == "-ax"
+}
+
+test "args: unknown long flag reports the whole argument" {
+    assert args_unexpected_message(["--bogus"]) == "--bogus"
+}
+
+test "args: --help prints help" {
+    assert parse_from(["--help"], false) is .Help
+}
+
+test "args: --version prints version" {
+    assert parse_from(["--version"], false) is .Version
+}
+
+test "args: double dash stops flag parsing" {
+    assert args_run(["--", "--icons", "-a"]).directories == ["--icons", "-a"]
+}
+
+test "args: flags after double dash do not take effect" {
+    assert !(args_run(["--", "-a"]).show_hidden)
+}
+
+test "args: a second double dash is positional" {
+    assert args_run(["--", "--"]).directories == ["--"]
+}
+
+test "args: a lone dash is a positional" {
+    assert args_run(["-"]).directories == ["-"]
+}
+
+test "args: positional paths keep their order" {
+    assert args_run(["a", "b"]).directories == ["a", "b"]
+}
+
+test "args: options may follow positionals" {
+    assert args_run(["a", "--git"]).show_git
+}

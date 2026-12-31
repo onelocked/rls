@@ -1,0 +1,55 @@
+namespace rls
+
+test "color size text uses one decimal per unit" {
+    let sizes: [u64; 7] = [0u64, 1023u64, 1024u64, 1536u64, 2304u64, 1_048_576u64, 1_073_741_824u64]
+    let expected: [str; 7] = ["0B", "1023B", "1.0K", "1.5K", "2.2K", "1.0M", "1.0G"]
+    for i in 0u64..7u64 {
+        let out: str = ""
+        push_size_text(mut out, sizes[i])
+        assert out == expected[i]
+    }
+}
+
+test "color date text formats to three space parts" {
+    provide { std.sys.Clock.Fixed } {
+        let formatted: str = date_text(1_000_000_000u64)
+        assert formatted.split(" ").len() == 3u64
+    }
+}
+
+test "color date text contains a colon" {
+    provide { std.sys.Clock.Fixed } {
+        let formatted: str = date_text(1_000_000_000u64)
+        assert formatted.contains(":")
+    }
+}
+
+test "color push style and painted text emit exact escape bytes" {
+    let styled: str = ""
+    let styled_ok: bool = push_style(mut styled, PALETTE_DIRECTORY, true)
+    assert styled_ok && styled == "\u{1b}[34;1m"
+    let plain: str = ""
+    let plain_ok: bool = push_style(mut plain, PALETTE_DIRECTORY, false)
+    assert !plain_ok && plain == ""
+    let painted: str = ""
+    push_painted(mut painted, PALETTE_DIRECTORY, "dir", true)
+    assert painted == "\u{1b}[34;1mdir\u{1b}[0m"
+    let bare: str = ""
+    push_painted(mut bare, PALETTE_DIRECTORY, "dir", false)
+    assert bare == "dir"
+}
+
+test "color permission runs format kind and octal digits" {
+    let dir_runs: [Run; 4] = permission_runs(0o040755u32)
+    assert dir_runs[0].text == "d"
+        && dir_runs[0].codes == PALETTE_PERMISSION_DIR
+        && dir_runs[1].text == "7"
+        && dir_runs[2].text == "5"
+        && dir_runs[3].text == "5"
+    let file_runs: [Run; 4] = permission_runs(0o100644u32)
+    assert file_runs[0].text == "-"
+        && file_runs[0].codes == PALETTE_PERMISSION_NONE
+        && file_runs[1].text == "6"
+        && file_runs[2].text == "4"
+        && file_runs[3].text == "4"
+}

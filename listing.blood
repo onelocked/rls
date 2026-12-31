@@ -1,0 +1,665 @@
+namespace rls
+
+@target(os: "linux", os: "macos")
+priv extern service ListingReadlinkSys {
+    fn readlink(path: std.ffi.CStr, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+}
+
+pub fn format_io_kind(kind: std.sys.IoKind) -> str {
+    let message: str = kind.message()
+    let code: Option<i32> = match kind {
+        .NotFound => .Some(std.os.ENOENT),
+        .Denied => .Some(std.os.EACCES),
+        .Exists => .Some(std.os.EEXIST),
+        .NotDir => .Some(std.os.ENOTDIR),
+        .IsDir => .Some(std.os.EISDIR),
+        .Invalid => .Some(std.os.EINVAL),
+        .NotEmpty => .Some(std.os.ENOTEMPTY),
+        .TimedOut => .Some(std.os.ETIMEDOUT),
+        .BrokenPipe => .Some(std.os.EPIPE),
+        .WouldBlock => .Some(std.os.EAGAIN),
+        .NotPermitted => .Some(std.os.EPERM),
+        .Other { code } => .Some(code),
+        .UnexpectedEof => .None,
+    }
+    match code {
+        .Some(number) => "${message} (os error ${number})",
+        .None => message,
+    }
+}
+
+pub struct TreeError {
+    pub path: str = "",
+    pub kind: std.sys.IoKind,
+}
+
+priv const LISTING_DEFAULT_COLUMNS: [ColumnKey; 6] = [
+    ColumnKey.Name,
+    ColumnKey.Modified,
+    ColumnKey.Size,
+    ColumnKey.Permissions,
+    ColumnKey.User,
+    ColumnKey.Group,
+]
+
+priv const LISTING_PARALLEL_STAT_THRESHOLD: u64 = 256u64
+priv const LISTING_MAX_STAT_WORKERS: u64 = 8u64
+priv const LISTING_RAW_KIND_DIR: u8 = 1u8
+priv const LISTING_RAW_KIND_SYMLINK: u8 = 2u8
+priv const LISTING_DT_DIR: u8 = 4u8
+priv const LISTING_DT_REG: u8 = 8u8
+priv const LISTING_DT_LNK: u8 = 10u8
+
+@derive(Copy)
+priv enum ListingStatPlan {
+    Full,
+    TreeNoColor,
+    TreeColor,
+}
+
+@derive(Copy)
+priv struct ListingNameSpan {
+    start: u64,
+    len: u64,
+    raw_kind: u8,
+}
+
+@derive(Copy)
+priv struct ListingRawStat {
+    span_index: u64,
+    size: u64,
+    modified: u64,
+    permissions: u32,
+    uid: u32,
+    gid: u32,
+    kind_flags: u8,
+}
+
+priv struct ListingRawNames {
+    buf: Vec<u8>,
+    spans: Vec<ListingNameSpan>,
+}
+
+pub fn list_directory(
+    directory: str,
+    args: Args,
+    leading_blank: bool,
+    term_width: Option<u64>,
+) -> bool
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
+fails { std.sys.IoError } {
+    let (entries, errors): (Vec<Entry>, Vec<TreeError>) = if args.tree {
+        let plan: ListingStatPlan = if args.no_color { .TreeNoColor } else { .TreeColor }
+        listing_collect_tree_plan(directory, args, plan)?
+    } else {
+        let entries_list: Vec<Entry> = collect_entries(directory, args)?
+        if args.show_icons && args.show_git && !entries_list.is_empty() {
+            let loaded: Option<(Repo, Vec<u8>)> = Repo.load(listing_context(directory))
+            match loaded {
+                .Some((repo_data, prefix_vec)) => listing_attach_git(mut entries_list, repo_data, prefix_vec.view_of()),
+                .None => (),
+            }
+        }
+        sort_entries(mut entries_list, listing_sort_options(args))
+        (entries_list, [])
+    }
+    let column_count: u64 = if args.show_hidden { 6u64 } else { 4u64 }
+    let output: str = if args.tree {
+        let formatter: TableFormatter = TableFormatter.new(args.show_icons, LISTING_DEFAULT_COLUMNS, column_count)
+        formatter.format_tree(entries.view_of(), !args.no_color)
+    } else {
+        let formatter: TableFormatter = TableFormatter.new(args.show_icons, LISTING_DEFAULT_COLUMNS, column_count)
+        formatter.format(entries.view_of(), !args.no_color, term_width)
+    }
+    if output.len() > 0 {
+        if args.tree && leading_blank {
+            std.sys.Stdio.write_out("\n")?
+        }
+        if !args.tree {
+            output.push("\n")
+        }
+        std.sys.Stdio.write_out(output)?
+    }
+    let all_ok: bool = errors.is_empty()
+    for i in 0..errors.len() {
+        let path: str = errors[i].path.clone()
+        let kind: std.sys.IoKind = errors[i].kind
+        std.sys.Stdio.eprintln("rls: ${escape_display(path)}: ${format_io_kind(kind)}")
+    }
+    all_ok
+}
+
+pub fn collect_entries(path: str, args: Args) -> Vec<Entry>
+needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
+fails { std.sys.IoError } {
+    let single: Option<std.sys.CStat> = match try std.os.lstat(path) {
+        .Ok(st) => {
+            if std.sys.stat_meta(st).kind is std.sys.FileKind.Dir { .None } else { .Some(st) }
+        },
+        .Err(_) => .None,
+    }
+    if single is .Some(st) {
+        let name: str = std.path.file_name(path) ?? path.clone()
+        let meta: EntryMetadata = listing_metadata_from_stat(st)
+        if args.show_links && meta.is_symlink {
+            let raw_path: Vec<u8> = std.bytes.of_str(path)
+            meta.link_target = listing_read_link_raw(raw_path.view_of())
+        }
+        return [Entry { name, metadata: meta }]
+    }
+    let directory_raw: Vec<u8> = std.bytes.of_str(path)
+    listing_collect_dir(directory_raw.view_of(), path, args.show_hidden, args.show_links)?
+}
+
+priv fn listing_collect_dir(
+    directory_raw: [u8],
+    display: str,
+    show_hidden: bool,
+    show_links: bool,
+) -> Vec<Entry> needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks } fails { std.sys.IoError } {
+    listing_collect_dir_plan(directory_raw, display, show_hidden, show_links, .Full)?
+}
+
+priv fn listing_collect_dir_plan(
+    directory_raw: [u8],
+    display: str,
+    show_hidden: bool,
+    show_links: bool,
+    plan: ListingStatPlan,
+) -> Vec<Entry> needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks } fails { std.sys.IoError } {
+    let dir: std.os.DirFd = try {
+        std.os.DirFd.open_dir_bytes(directory_raw)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, display),
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let borrowed: std.os.BorrowedDirFd = dir.borrow_dir()
+    let listed: ListingRawNames = listing_list_raw_names(borrowed, display)?
+    let names_buf: [u8] = listed.buf.view_of()
+    let spans: [ListingNameSpan] = listed.spans.view_of()
+    let raw_stats: Vec<ListingRawStat> = listing_stat_all(borrowed, names_buf, spans, show_hidden, plan)
+    let entries: Vec<Entry> = Vec.with_capacity<Entry>(spans.len())
+    for raw in move raw_stats {
+        let span: ListingNameSpan = spans[raw.span_index]
+        let raw_name: [u8] = names_buf[span.start..span.start + span.len]
+        let meta: EntryMetadata = listing_metadata_from_raw(raw)
+        if show_links && meta.is_symlink {
+            let full_raw: Vec<u8> = listing_raw_join(directory_raw, raw_name)
+            meta.link_target = listing_read_link_raw(full_raw.view_of())
+        }
+        let decoded: Result<str, std.Malformed> = try std.bytes.to_str(raw_name)
+        match decoded {
+            .Ok(name) => entries.push(Entry { name: name, metadata: meta }),
+            .Err(_) => {
+                let name: str = std.text.from_utf8_lossy(raw_name)
+                let raw_vec: Vec<u8> = raw_name.to_vec()
+                entries.push(Entry { name: name, raw_name: raw_vec, metadata: meta })
+            },
+        }
+    }
+    entries
+}
+
+priv fn listing_dirent_kind_sufficient(raw_kind: u8, plan: ListingStatPlan) -> bool {
+    if plan is .Full { return false }
+    if raw_kind == LISTING_DT_DIR || raw_kind == LISTING_DT_LNK { return true }
+    if raw_kind == LISTING_DT_REG { return plan is .TreeNoColor }
+    false
+}
+
+priv fn listing_spans_need_stat(
+    names_buf: [u8],
+    spans: [ListingNameSpan],
+    show_hidden: bool,
+    plan: ListingStatPlan,
+) -> bool {
+    for i in 0..spans.len() {
+        let span: ListingNameSpan = spans[i]
+        let raw_name: [u8] = names_buf[span.start..span.start + span.len]
+        if !show_hidden && raw_name.len() > 0u64 && raw_name[0] == '.' { continue }
+        if !listing_dirent_kind_sufficient(span.raw_kind, plan) { return true }
+    }
+    false
+}
+
+priv fn listing_stat_all(
+    dir: std.os.BorrowedDirFd,
+    names_buf: [u8],
+    spans: [ListingNameSpan],
+    show_hidden: bool,
+    plan: ListingStatPlan,
+) -> Vec<ListingRawStat> needs { std.os.Libc, std.tasks.Tasks } {
+    let n: u64 = spans.len()
+    if !listing_spans_need_stat(names_buf, spans, show_hidden, plan) {
+        return listing_collect_raw_range(dir, names_buf, spans, show_hidden, plan, 0u64, n)
+    }
+    if n < LISTING_PARALLEL_STAT_THRESHOLD {
+        return listing_collect_raw_range(dir, names_buf, spans, show_hidden, plan, 0u64, n)
+    }
+    let cpus: u64 = std.os.cpu_count()
+    let cap: u64 = if cpus > LISTING_MAX_STAT_WORKERS { LISTING_MAX_STAT_WORKERS } else { cpus }
+    let workers: u64 = if cap < n { cap } else { n }
+    if workers <= 1u64 {
+        return listing_collect_raw_range(dir, names_buf, spans, show_hidden, plan, 0u64, n)
+    }
+    let parts: Vec<Vec<ListingRawStat>> = std.tasks.run_workers<Vec<ListingRawStat>>(workers, |wi: u64| -> Vec<ListingRawStat> {
+        let lo: u64 = (n * wi) / workers
+        let hi: u64 = (n * (wi + 1u64)) / workers
+        listing_collect_raw_range(dir, names_buf, spans, show_hidden, plan, lo, hi)
+    })
+    let out: Vec<ListingRawStat> = Vec.with_capacity<ListingRawStat>(n)
+    for part in move parts {
+        out.append_move(move part)
+    }
+    out
+}
+
+priv fn listing_collect_raw_range(
+    dir: std.os.BorrowedDirFd,
+    names_buf: [u8],
+    spans: [ListingNameSpan],
+    show_hidden: bool,
+    plan: ListingStatPlan,
+    lo: u64,
+    hi: u64,
+) -> Vec<ListingRawStat> needs { std.os.Libc } {
+    let out: Vec<ListingRawStat> = Vec.with_capacity<ListingRawStat>(hi - lo)
+    for i in lo..hi {
+        let span: ListingNameSpan = spans[i]
+        let raw_name: [u8] = names_buf[span.start..span.start + span.len]
+        if !show_hidden && raw_name.len() > 0u64 && raw_name[0] == '.' { continue }
+        if listing_dirent_kind_sufficient(span.raw_kind, plan) {
+            out.push(listing_raw_stat_from_dirent(i, span.raw_kind))
+            continue
+        }
+        let st: std.sys.CStat = match try dir.fstatat_bytes(raw_name, std.os.AT_SYMLINK_NOFOLLOW) {
+            .Ok(st) => st,
+            .Err(_) => continue,
+        }
+        out.push(listing_raw_stat_from_cstat(i, st))
+    }
+    out
+}
+
+priv fn listing_raw_stat_from_dirent(span_index: u64, raw_kind: u8) -> ListingRawStat {
+    let flags: u8 = 0u8
+    if raw_kind == LISTING_DT_DIR {
+        flags = flags | LISTING_RAW_KIND_DIR
+    } else if raw_kind == LISTING_DT_LNK {
+        flags = flags | LISTING_RAW_KIND_SYMLINK
+    }
+    ListingRawStat {
+        span_index: span_index,
+        size: 0u64,
+        modified: 0u64,
+        permissions: 0u32,
+        uid: 0u32,
+        gid: 0u32,
+        kind_flags: flags,
+    }
+}
+
+priv fn listing_raw_stat_from_cstat(span_index: u64, st: std.sys.CStat) -> ListingRawStat {
+    let lay: std.sys.StatLayout = std.sys.stat_layout()
+    let size_i: i64 = st.words[lay.size_at]
+    let size: u64 = if size_i > 0i64 { size_i.to_u64() } else { 0u64 }
+    let mode_word: i64 = st.words[lay.mode_at] >> lay.mode_shift
+    let mode: u16 = (mode_word & 65535i64).to_u64().to_u16()
+    let format: u16 = mode & 61440u16
+    let flags: u8 = 0u8
+    if format == 16384u16 {
+        flags = flags | LISTING_RAW_KIND_DIR
+    } else if format == 40960u16 {
+        flags = flags | LISTING_RAW_KIND_SYMLINK
+    }
+    // The same whole seconds std.sys.stat_meta yields after its saturating nanosecond conversion.
+    let mtime_sec: i64 = st.words[lay.mtime_at]
+    let modified: u64 = if mtime_sec <= 0i64 {
+        0u64
+    } else if mtime_sec > 9_223_372_036i64 {
+        9_223_372_036u64
+    } else {
+        mtime_sec.to_u64()
+    }
+    let uid: u32 = ((st.words[lay.uid_at].to_u64() >> lay.uid_shift) & 0xffff_ffffu64).to_u32()
+    let gid: u32 = ((st.words[lay.gid_at].to_u64() >> lay.gid_shift) & 0xffff_ffffu64).to_u32()
+    ListingRawStat {
+        span_index: span_index,
+        size: size,
+        modified: modified,
+        permissions: mode.to_u32(),
+        uid: uid,
+        gid: gid,
+        kind_flags: flags,
+    }
+}
+
+priv fn listing_metadata_from_raw(raw: ListingRawStat) -> EntryMetadata {
+    EntryMetadata {
+        size: raw.size,
+        modified: raw.modified,
+        is_dir: (raw.kind_flags & LISTING_RAW_KIND_DIR) != 0u8,
+        is_symlink: (raw.kind_flags & LISTING_RAW_KIND_SYMLINK) != 0u8,
+        permissions: raw.permissions,
+        uid: raw.uid,
+        gid: raw.gid,
+        link_target: .None,
+    }
+}
+
+priv fn listing_list_raw_names(
+    dir: std.os.BorrowedDirFd,
+    display: str,
+) -> ListingRawNames needs { std.os.FdAtSys } fails { std.sys.IoError } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let buf_len: u64 = 4096u64
+    let names_buf: Vec<u8> = Vec.new()
+    let spans: Vec<ListingNameSpan> = Vec.new()
+    loop {
+        let n: i64 = try {
+            std.os.getdents64(dir.raw_fd(), mut buf.items.slice_mut(0u64, buf_len))?
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, display),
+        }
+        if n <= 0i64 { break }
+        let total: u64 = n.to_u64()
+        names_buf.reserve(total)
+        spans.reserve(total / 24u64 + 1u64)
+        let view: [u8] = buf.view_of()
+        let offset: u64 = 0u64
+        while offset < total {
+            if total - offset < 19u64 { break }
+            let reclen: u64 = view[offset + 16u64].to_u64() | (view[offset + 17u64].to_u64() << 8u64)
+            if reclen < 19u64 || reclen > total - offset { break }
+            let name_start: u64 = offset + 19u64
+            let nul: u64 = std.bytes.find_byte(view, name_start, offset + reclen, 0u8)
+            let name_end: u64 = if nul < offset + reclen { nul } else { offset + reclen }
+            let namelen: u64 = name_end - name_start
+            if namelen > 0u64 {
+                let first: u8 = view[name_start]
+                let is_dot: bool = (namelen == 1u64 && first == '.')
+                    || (namelen == 2u64 && first == '.' && view[name_start + 1u64] == '.')
+                if !is_dot {
+                    let start: u64 = names_buf.len()
+                    names_buf.push_bytes(view[name_start..name_end])
+                    spans.push(ListingNameSpan { start: start, len: namelen, raw_kind: view[offset + 18u64] })
+                }
+            }
+            offset += reclen
+        }
+        if total == buf_len && buf_len < 32768u64 {
+            buf = Vec.filled<u8>(32768u64, 0u8)
+            buf_len = 32768u64
+        }
+    }
+    ListingRawNames { buf: names_buf, spans: spans }
+}
+
+priv fn tree_entries(
+    directory: str,
+    args: Args,
+    move repo: Option<(Repo, Vec<u8>)>,
+) -> (Vec<Entry>, Vec<TreeError>)
+needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
+fails { std.sys.IoError } {
+    listing_tree_entries_plan(directory, args, move repo, .Full)?
+}
+
+priv fn listing_tree_entries_plan(
+    directory: str,
+    args: Args,
+    move repo: Option<(Repo, Vec<u8>)>,
+    plan: ListingStatPlan,
+) -> (Vec<Entry>, Vec<TreeError>)
+needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
+fails { std.sys.IoError } {
+    let root_stat: std.sys.CStat = std.os.lstat(directory) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, directory),
+    }
+    let root_is_dir: bool = std.sys.stat_meta(root_stat).kind is std.sys.FileKind.Dir
+    if !root_is_dir {
+        let entries: Vec<Entry> = collect_entries(directory, args)?
+        match move repo {
+            .Some((repo_data, prefix_vec)) => listing_attach_git(mut entries, repo_data, prefix_vec.view_of()),
+            .None => (),
+        }
+        return (entries, [])
+    }
+    let (git_repo, git_prefix, attach): (Repo, Vec<u8>, bool) = match move repo {
+        .Some((repo_data, prefix)) => (repo_data, prefix, true),
+        .None => {
+            let empty_prefix: Vec<u8> = []
+            (Repo.parse(b"", b""), empty_prefix, false)
+        },
+    }
+    let root_raw: Vec<u8> = std.bytes.of_str(directory)
+    let root_entries: Vec<Entry> = if plan is .Full {
+        collect_entries(directory, args)?
+    } else {
+        listing_collect_dir_plan(root_raw.view_of(), directory, args.show_hidden, args.show_links, plan)?
+    }
+    sort_entries(mut root_entries, listing_sort_options(args))
+    if attach {
+        listing_attach_git(mut root_entries, git_repo, git_prefix.view_of())
+    }
+    let root: Entry = Entry {
+        name: directory.clone(),
+        metadata: listing_metadata_from_stat(root_stat),
+        git_status: .None,
+        tree_prefix: .None,
+    }
+    if attach {
+        root.git_status = .Some(git_repo.status_at(git_prefix.view_of()) ?? GitStatus {})
+    }
+    let entries: Vec<Entry> = []
+    entries.push(root)
+    let errors: Vec<TreeError> = []
+    let ancestors: Vec<bool> = []
+    listing_collect_tree_dir(
+        directory,
+        root_raw,
+        args,
+        git_repo,
+        attach,
+        git_prefix.view_of(),
+        move root_entries,
+        1u64,
+        plan,
+        mut ancestors,
+        mut entries,
+        mut errors,
+    )
+    (entries, errors)
+}
+
+priv fn collect_tree(
+    directory: str,
+    args: Args,
+) -> (Vec<Entry>, Vec<TreeError>)
+needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
+fails { std.sys.IoError } {
+    listing_collect_tree_plan(directory, args, .Full)?
+}
+
+priv fn listing_collect_tree_plan(
+    directory: str,
+    args: Args,
+    plan: ListingStatPlan,
+) -> (Vec<Entry>, Vec<TreeError>)
+needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks }
+fails { std.sys.IoError } {
+    let _root_stat: std.sys.CStat = std.os.lstat(directory) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, directory),
+    }
+    let loaded: Option<(Repo, Vec<u8>)> = if args.show_icons && args.show_git {
+        Repo.load(listing_context(directory))
+    } else {
+        .None
+    }
+    listing_tree_entries_plan(directory, args, move loaded, plan)?
+}
+
+priv fn listing_raw_join(directory_raw: [u8], name: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(directory_raw.len + name.len + 1u64)
+    out.push_bytes(directory_raw)
+    if directory_raw.len == 0 || directory_raw[directory_raw.len - 1u64] != '/' {
+        out.push('/')
+    }
+    out.push_bytes(name)
+    out
+}
+
+priv fn listing_read_link_raw(path: [u8]) -> Option<str> needs { ListingReadlinkSys } {
+    let target: Option<str> = provide { std.mem.Arena } {
+        let cpath: std.ffi.CStr = try { std.ffi.CStr.from_bytes(path)? } catch {
+            std.Malformed { .. } => return .None,
+        }
+        let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        let n: i64 = try {
+            ListingReadlinkSys.readlink(cpath, mut buf.items.slice_mut(0u64, 4096u64))?
+        } catch {
+            std.os.Errno { .. } => return .None,
+        }
+        if n <= 0i64 || n.to_u64() > 4096u64 { return .None }
+        .Some(std.text.from_utf8_lossy(buf.view_of()[0u64..n.to_u64()]))
+    }
+    target
+}
+
+priv fn listing_metadata_from_stat(st: std.sys.CStat) -> EntryMetadata {
+    listing_metadata_from_raw(listing_raw_stat_from_cstat(0u64, st))
+}
+
+priv fn listing_sort_options(args: Args) -> SortOptions {
+    SortOptions {
+        dirs_first: args.sort_dirs_first,
+        case_sensitive: args.sort_case_sensitive,
+        natural: args.sort_natural,
+    }
+}
+
+priv fn listing_context(directory: str) -> str needs { std.os.Libc } {
+    let non_dir: bool = match try std.os.lstat(directory) {
+        .Ok(st) => !(std.sys.stat_meta(st).kind is std.sys.FileKind.Dir),
+        .Err(_) => false,
+    }
+    if non_dir {
+        let parent: str = std.path.parent_in(std.path.host_flavor(), directory) ?? ""
+        if parent.len() > 0 { parent } else { "." }
+    } else {
+        directory.clone()
+    }
+}
+
+priv fn listing_join_rel(prefix: [u8], name_bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    if !prefix.is_empty() {
+        out.push_bytes(prefix)
+        out.push('/')
+    }
+    out.push_bytes(name_bytes)
+    out
+}
+
+priv fn listing_attach_git(mut entries: Vec<Entry>, repo: Repo, prefix: [u8]) {
+    for entry in mut entries {
+        let path: Vec<u8> = if entry.raw_name.len() > 0u64 {
+            listing_join_rel(prefix, entry.raw_name.view_of())
+        } else {
+            listing_join_rel(prefix, entry.name)
+        }
+        entry.git_status = .Some(repo.status_at(path.view_of()) ?? GitStatus {})
+    }
+}
+
+priv fn listing_collect_tree_dir(
+    directory: str,
+    directory_raw: Vec<u8>,
+    args: Args,
+    repo: Repo,
+    attach: bool,
+    prefix: [u8],
+    move entries: Vec<Entry>,
+    depth: u64,
+    plan: ListingStatPlan,
+    mut ancestors: Vec<bool>,
+    mut out: Vec<Entry>,
+    mut errors: Vec<TreeError>,
+) needs { std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks } {
+    let count: u64 = entries.len()
+    let can_descend: bool = match args.tree_depth {
+        .None => true,
+        .Some(max) => depth < max,
+    }
+    let idx: u64 = 0u64
+    for entry_item in move entries {
+        let Entry { name: entry_name, raw_name: entry_raw, metadata: entry_meta, git_status: entry_git, .. } = move entry_item
+        let last: bool = idx + 1u64 == count
+        idx += 1u64
+        let pfx: str = ""
+        for i in 0..ancestors.len() {
+            if ancestors[i] { pfx.push("│   ") } else { pfx.push("    ") }
+        }
+        if last { pfx.push("└── ") } else { pfx.push("├── ") }
+        let is_dir: bool = entry_meta.is_dir && !entry_meta.is_symlink
+        let descend: bool = is_dir && can_descend
+        let child_name_bytes: Vec<u8> = if descend {
+            if entry_raw.len() > 0u64 { entry_raw.view_of().to_vec() } else { std.bytes.of_str(entry_name) }
+        } else {
+            []
+        }
+        let child_raw: Vec<u8> = if descend {
+            listing_raw_join(directory_raw.view_of(), child_name_bytes.view_of())
+        } else {
+            []
+        }
+        let name: str = entry_name.clone()
+        let placed: Entry = Entry {
+            name: entry_name,
+            raw_name: entry_raw,
+            metadata: entry_meta,
+            git_status: entry_git,
+            tree_prefix: .Some(pfx),
+        }
+        out.push(placed)
+        if descend {
+            let child: str = std.path.join(directory, name)
+            ancestors.push(!last)
+            let child_prefix: Vec<u8> = if attach { listing_join_rel(prefix, child_name_bytes.view_of()) } else { [] }
+            let child_entries_opt: Option<Vec<Entry>> = try {
+                let ce: Vec<Entry> = listing_collect_dir_plan(child_raw.view_of(), child, args.show_hidden, args.show_links, plan)?
+                sort_entries(mut ce, listing_sort_options(args))
+                if attach {
+                    listing_attach_git(mut ce, repo, child_prefix.view_of())
+                }
+                .Some(ce)
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    errors.push(TreeError { path: child.clone(), kind })
+                    let _ = ancestors.pop() ?? false
+                    .None
+                },
+            }
+            match child_entries_opt {
+                .Some(child_entries) => {
+                    listing_collect_tree_dir(
+                        child,
+                        child_raw,
+                        args,
+                        repo,
+                        attach,
+                        child_prefix.view_of(),
+                        move child_entries,
+                        depth + 1u64,
+                        plan,
+                        mut ancestors,
+                        mut out,
+                        mut errors,
+                    )
+                    let _ = ancestors.pop() ?? false
+                },
+                .None => (),
+            }
+        }
+    }
+}

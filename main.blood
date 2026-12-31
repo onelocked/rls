@@ -1,0 +1,120 @@
+namespace rls
+
+fn is_directory_follow(directory: str) -> bool needs { std.os.Libc } {
+    let bytes: Vec<u8> = std.bytes.of_str(directory)
+    try {
+        let st: std.sys.CStat = std.os.stat_bytes(bytes.view_of())?
+        std.sys.stat_meta(st).kind is .Dir
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+fn terminal_width(is_tty: bool) -> Option<u64> needs { std.os.Libc } {
+    if !is_tty { return .None }
+    try {
+        let ws: std.sys.Winsize = std.os.term_winsize(1i32)?
+        if ws.cols > 0u16 { .Some(ws.cols.to_u64()) } else { .None }
+    } catch {
+        std.os.Errno { .. } => .None,
+    }
+}
+
+fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks } fails { std.sys.IoError } {
+    let first_arg: Option<str> = std.sys.Env.arg(0)
+    if first_arg is .Some(arg) {
+        if (arg == "--version" || arg == "-V") && std.sys.Env.arg(1).is_none() {
+            std.sys.Stdio.write_out(VERSION_LINE)?
+            return 0u8
+        }
+        if (arg == "--help" || arg == "-h") && std.sys.Env.arg(1).is_none() {
+            std.sys.Stdio.write_out(HELP)?
+            return 0u8
+        }
+    }
+    let is_tty: bool = std.sys.Stdio.is_tty(1i32)
+    let outcome: ParseOutcome = if first_arg is .Some(arg) && std.sys.Env.arg(1).is_none()
+        && (arg == "-" || !arg.starts_with("-")) {
+        let dirs: Vec<str> = Vec.with_capacity<str>(1u64)
+        dirs.push(arg)
+        ParseOutcome.Run(Args { directories: dirs, show_icons: is_tty })
+    } else {
+        parse_env(is_tty)
+    }
+    let args: Args = match outcome {
+        ParseOutcome.Run(a) => a,
+        ParseOutcome.Help => {
+            std.sys.Stdio.write_out(HELP)?
+            return 0u8
+        },
+        ParseOutcome.Version => {
+            std.sys.Stdio.write_out(VERSION_LINE)?
+            return 0u8
+        },
+        ParseOutcome.Unexpected(arg) => {
+            std.sys.Stdio.eprintln("error: unexpected argument '$arg'\n\nTry 'rls --help' for more information.")
+            return 2u8
+        },
+        ParseOutcome.InvalidValue(message) => {
+            std.sys.Stdio.eprintln("error: $message\n\nTry 'rls --help' for more information.")
+            return 2u8
+        },
+    }
+
+    args.no_color = args.no_color || !is_tty || std.sys.Env.var("NO_COLOR").is_some()
+
+    let multiple: bool = args.directories.len() > 1u64
+    let width: Option<u64> = terminal_width(is_tty)
+    let all_ok: bool = true
+    let printed_any: bool = false
+
+    for i in 0..args.directories.len() {
+        let directory: str = args.directories[i]
+        if !args.tree && multiple && is_directory_follow(directory) {
+            let header: str = if printed_any { "\n" } else { "" }
+            std.sys.Stdio.write_out(header)?
+            std.sys.Stdio.write_out("${escape_display(directory)}:\n")?
+        }
+
+        match (try list_directory(directory, args, args.tree && printed_any, width)) {
+            .Ok(ok) => {
+                printed_any = true
+                all_ok = all_ok && ok
+            },
+            .Err(error) => {
+                if error.kind is .BrokenPipe { fail error }
+                let shown: str = escape_display(directory)
+                std.sys.Stdio.eprintln("rls: $shown: ${format_io_kind(error.kind)}")
+                all_ok = false
+            },
+        }
+    }
+
+    if all_ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.os.FdAtSys,
+        std.tasks.PoolTasks,
+        ListingReadlinkSys,
+    } {
+        match (try run()) {
+            .Ok(code) => code,
+            .Err(error) => {
+                if error.kind is .BrokenPipe {
+                    0u8
+                } else {
+                    std.sys.Stdio.eprintln("rls: ${format_io_kind(error.kind)}")
+                    1u8
+                }
+            },
+        }
+    }
+}

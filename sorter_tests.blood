@@ -1,0 +1,126 @@
+namespace rls
+
+priv fn sorter_test_entry(name: str, is_dir: bool) -> Entry {
+    Entry {
+        name: name.clone(),
+        metadata: EntryMetadata { is_dir: is_dir },
+    }
+}
+
+priv fn sorter_test_raw_entry(raw: str, name: str, is_dir: bool) -> Entry {
+    Entry {
+        name: name.clone(),
+        raw_name: std.bytes.of_str(raw),
+        metadata: EntryMetadata { is_dir: is_dir },
+    }
+}
+
+test "sorter natural order handles zero runs and run length ties" {
+    assert natural_cmp("x01", "x1") is std.Ordering.Greater
+        && natural_cmp("x1", "x01") is std.Ordering.Less
+        && natural_cmp("a0", "a00") is std.Ordering.Less
+        && natural_cmp("a00", "a0") is std.Ordering.Greater
+        && natural_cmp("a1b", "a1a") is std.Ordering.Greater
+        && natural_cmp("ab", "a") is std.Ordering.Greater
+        && natural_cmp("a", "ab") is std.Ordering.Less
+}
+
+test "sorter case sensitive dirs first and natural sort" {
+    let entries: Vec<Entry> = [
+        sorter_test_entry("file10", false),
+        sorter_test_entry("file2", false),
+        sorter_test_entry("dir", true),
+    ]
+    let options: SortOptions = SortOptions {
+        dirs_first: true,
+        case_sensitive: true,
+        natural: true,
+    }
+    sort_entries(mut entries, options)
+    assert entries[0].name == "dir"
+        && entries[1].name == "file2"
+        && entries[2].name == "file10"
+}
+
+test "sorter case sensitive dirs first with no dirs skips grouping" {
+    let entries: Vec<Entry> = [
+        sorter_test_entry("file10", false),
+        sorter_test_entry("file2", false),
+    ]
+    let options: SortOptions = SortOptions {
+        dirs_first: true,
+        case_sensitive: true,
+        natural: true,
+    }
+    sort_entries(mut entries, options)
+    assert entries[0].name == "file2" && entries[1].name == "file10"
+}
+
+test "sorter case sensitive prefers raw name bytes when any entry has them" {
+    let entries: Vec<Entry> = [
+        sorter_test_raw_entry("c", "a", false),
+        sorter_test_raw_entry("b", "z", false),
+    ]
+    let options: SortOptions = SortOptions { case_sensitive: true }
+    sort_entries(mut entries, options)
+    assert entries[0].name == "z" && entries[1].name == "a"
+}
+
+test "sorter mixed raw and plain names keep the name fallback" {
+    let entries: Vec<Entry> = [
+        sorter_test_entry("m", false),
+        sorter_test_raw_entry("b", "a", false),
+    ]
+    let options: SortOptions = SortOptions {
+        case_sensitive: true,
+        natural: true,
+    }
+    sort_entries(mut entries, options)
+    assert entries[0].name == "a" && entries[1].name == "m"
+}
+
+test "sorter natural order handles long digit runs and leading zeros" {
+    assert natural_cmp("file2", "file10") is std.Ordering.Less
+        && natural_cmp("v123456789012345678901234", "v99999999999999999999999") is std.Ordering.Greater
+        && natural_cmp("a1", "a01") is std.Ordering.Less
+        && natural_cmp("a", "a1") is std.Ordering.Less
+        && natural_cmp("x9y", "x9y") is std.Ordering.Equal
+}
+
+test "sorter dirs first and case insensitivity compose" {
+    let entries: Vec<Entry> = [
+        sorter_test_entry("b.txt", false),
+        sorter_test_entry("dir", true),
+        sorter_test_entry("File10", false),
+        sorter_test_entry("file2", false),
+    ]
+    let options: SortOptions = SortOptions {
+        dirs_first: true,
+        natural: true,
+    }
+    sort_entries(mut entries, options)
+    assert entries[0].name == "dir"
+        && entries[1].name == "b.txt"
+        && entries[2].name == "file2"
+        && entries[3].name == "File10"
+}
+
+test "sorter case insensitive folds titlecase" {
+    let entries: Vec<Entry> = [
+        sorter_test_entry("ᾁ", false),
+        sorter_test_entry("ᾈ", false),
+    ]
+    sort_entries(mut entries, SortOptions {})
+    assert entries[0].name == "ᾈ" && entries[1].name == "ᾁ"
+}
+
+test "sorter case sensitive sorts by raw name" {
+    let entries: Vec<Entry> = [
+        sorter_test_entry("b", false),
+        sorter_test_entry("A", false),
+        sorter_test_entry("a", false),
+    ]
+    let options: SortOptions = SortOptions { case_sensitive: true }
+    sort_entries(mut entries, options)
+    assert entries[0].name == "A" && entries[1].name == "a" && entries[2].name == "b"
+}

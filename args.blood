@@ -1,0 +1,184 @@
+namespace rls
+
+pub struct Args {
+    pub directories: Vec<str> = Vec.new(),
+    pub show_icons: bool = false,
+    pub show_git: bool = false,
+    pub no_color: bool = false,
+    pub show_hidden: bool = false,
+    pub show_links: bool = false,
+    pub sort_dirs_first: bool = true,
+    pub sort_case_sensitive: bool = true,
+    pub sort_natural: bool = true,
+    pub tree: bool = false,
+    pub tree_depth: Option<u64> = .None,
+}
+
+pub enum ParseOutcome {
+    Run(Args),
+    Help,
+    Version,
+    Unexpected(str),
+    InvalidValue(str),
+}
+
+pub const HELP: str = "Usage: rls [OPTIONS] [PATH]...\n\nArguments:\n  [PATH]...       The directories or files to list [default: .]\n\nOptions:\n  -a, --show-hidden              Show dotfiles and user/group columns\n                                 (--tree shows only dotfiles)\n      --show-links               Show symlink targets\n      --no-color                 Disable colored output\n      --no-icons                 Hide icons\n      --git                      Show git status icons\n      --tree                     List directories recursively (names only)\n      --tree-depth <N>           Limit tree depth to N levels (implies --tree)\n      --no-sort-dirs-first       Do not group directories first\n      --no-sort-case-sensitive   Sort names case-insensitively\n      --no-sort-natural          Sort names byte-wise\n  -h, --help                     Print help\n  -V, --version                  Print version\n"
+
+pub const VERSION_LINE: str = "rls 0.1.0\n"
+
+priv fn parse_depth(value: str) -> Result<u64, ParseOutcome> {
+    let parsed: u64 = std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow {} => 0u64,
+    }
+    if parsed > 0 {
+        Result<u64, ParseOutcome>.Ok(parsed)
+    } else {
+        Result<u64, ParseOutcome>.Err(ParseOutcome.InvalidValue("invalid value '$value' for '--tree-depth'"))
+    }
+}
+
+priv struct ParseState {
+    directories: Vec<str> = Vec.new(),
+    positional_only: bool = false,
+    no_color: bool = false,
+    icons: bool = false,
+    show_git: bool = false,
+    show_hidden: bool = false,
+    show_links: bool = false,
+    sort_dirs_first: bool = true,
+    sort_case_sensitive: bool = true,
+    sort_natural: bool = true,
+    tree: bool = false,
+    tree_depth: Option<u64> = .None,
+}
+
+priv fn parse_tree_depth(mut state: ParseState, value: str) -> Option<ParseOutcome> {
+    let depth: u64 = match parse_depth(value) {
+        .Ok(depth) => depth,
+        .Err(outcome) => return .Some(outcome),
+    }
+    state.tree = true
+    state.tree_depth = .Some(depth)
+    return .None
+}
+
+priv fn parse_long_flag(mut state: ParseState, text: str) -> Option<ParseOutcome> {
+    let long: view str = text[2..text.len]
+    if long.starts_with("tree-depth=") {
+        let value: view str = long[11..long.len]
+        return parse_tree_depth(mut state, value)
+    }
+    match long {
+        "no-color" => state.no_color = true,
+        "no-icons" => state.icons = false,
+        "git" => state.show_git = true,
+        "show-hidden" => state.show_hidden = true,
+        "show-links" => state.show_links = true,
+        "no-sort-dirs-first" => state.sort_dirs_first = false,
+        "no-sort-case-sensitive" => state.sort_case_sensitive = false,
+        "no-sort-natural" => state.sort_natural = false,
+        "tree" => state.tree = true,
+        "help" => return .Some(ParseOutcome.Help),
+        "version" => return .Some(ParseOutcome.Version),
+        _ => return .Some(ParseOutcome.Unexpected(text.clone())),
+    }
+    return .None
+}
+
+priv fn parse_short_flags(mut state: ParseState, text: str) -> Option<ParseOutcome> {
+    let rest: view str = text[1..text.len]
+    for c in rest.chars() {
+        match c {
+            'a' => state.show_hidden = true,
+            'h' => return .Some(ParseOutcome.Help),
+            'V' => return .Some(ParseOutcome.Version),
+            _ => return .Some(ParseOutcome.Unexpected(text.clone())),
+        }
+    }
+    return .None
+}
+
+priv fn parse_state_into_outcome(move state: ParseState) -> ParseOutcome {
+    if state.directories.is_empty() {
+        state.directories.push(".")
+    }
+    let ParseState { directories, no_color, icons, show_git, show_hidden, show_links, sort_dirs_first, sort_case_sensitive, sort_natural, tree, tree_depth, .. } = move state
+    ParseOutcome.Run(Args {
+        directories,
+        show_icons: icons,
+        show_git,
+        no_color,
+        show_hidden,
+        show_links,
+        sort_dirs_first,
+        sort_case_sensitive,
+        sort_natural,
+        tree,
+        tree_depth,
+    })
+}
+
+priv fn parse_from(args: [str], show_icons: bool) -> ParseOutcome {
+    let state: ParseState = ParseState { icons: show_icons }
+    let i: u64 = 0
+    while i < args.len() {
+        let text: str = args[i]
+        i += 1
+        if state.positional_only || text == "-" || !text.starts_with("-") {
+            state.directories.push(text.clone())
+            continue
+        }
+        if text == "--" {
+            state.positional_only = true
+            continue
+        }
+        if text.starts_with("--") {
+            if text == "--tree-depth" {
+                if i >= args.len() {
+                    return ParseOutcome.InvalidValue("missing value for '--tree-depth'")
+                }
+                let value: str = args[i]
+                i += 1
+                let .Some(outcome) = parse_tree_depth(mut state, value) else { continue }
+                return outcome
+            }
+            let .Some(outcome) = parse_long_flag(mut state, text) else { continue }
+            return outcome
+        }
+        let .Some(outcome) = parse_short_flags(mut state, text) else { continue }
+        return outcome
+    }
+    parse_state_into_outcome(move state)
+}
+
+pub fn parse_env(show_icons: bool) -> ParseOutcome needs { std.sys.Env } {
+    let state: ParseState = ParseState { icons: show_icons }
+    let i: u64 = 0
+    while true {
+        let .Some(text) = std.sys.Env.arg(i) else { break }
+        i += 1
+        if state.positional_only || text == "-" || !text.starts_with("-") {
+            state.directories.push(text)
+            continue
+        }
+        if text == "--" {
+            state.positional_only = true
+            continue
+        }
+        if text.starts_with("--") {
+            if text == "--tree-depth" {
+                let .Some(value) = std.sys.Env.arg(i) else {
+                    return ParseOutcome.InvalidValue("missing value for '--tree-depth'")
+                }
+                i += 1
+                let .Some(outcome) = parse_tree_depth(mut state, value) else { continue }
+                return outcome
+            }
+            let .Some(outcome) = parse_long_flag(mut state, text) else { continue }
+            return outcome
+        }
+        let .Some(outcome) = parse_short_flags(mut state, text) else { continue }
+        return outcome
+    }
+    parse_state_into_outcome(move state)
+}

@@ -1,0 +1,1188 @@
+namespace rls
+
+@derive(Copy)
+pub enum ColumnKey {
+    Permissions,
+    Size,
+    Modified,
+    User,
+    Group,
+    Name,
+}
+
+pub fn ColumnKey.align_right(key: ColumnKey) -> bool {
+    match key {
+        .Size => true,
+        _ => false,
+    }
+}
+
+pub fn ColumnKey.header_label(key: ColumnKey) -> str {
+    match key {
+        .Permissions => "Mode",
+        .Size => "Size",
+        .Modified => "Modified",
+        .User => "User",
+        .Group => "Group",
+        .Name => "Name",
+    }
+}
+
+pub struct TableCellIcon {
+    pub codes: str,
+    pub text: str,
+}
+
+pub enum TableCell {
+    Name {
+        tree_prefix: Option<str>,
+        icon: Option<TableCellIcon>,
+        name: str,
+        is_dir: bool,
+        codes: str,
+        git: Option<GitStatus>,
+        target: Option<str>,
+    },
+    Painted {
+        codes: str,
+        text: str,
+    },
+    Permissions(u32),
+}
+
+priv struct TableCellRun {
+    priv present: bool = false,
+    priv codes: str = "",
+    priv text: str = "",
+}
+
+priv const TABLE_PADDING: u64 = 1u64
+priv const TABLE_SPACE_CHUNK: str = "                                "
+priv const TABLE_DASH_CHUNK: str = "────────────────────────────────"
+
+priv struct TableStyleState {
+    priv open: str = "",
+}
+
+pub struct TableFormatter {
+    pub show_icons: bool,
+    pub last_minute: u64,
+    pub last_text: str,
+    pub last_width: u64,
+    pub last_perm_mode: Option<u32>,
+    pub last_perm_text: str,
+    pub last_size: Option<u64>,
+    pub size_text: str,
+    pub columns: [ColumnKey; 6],
+    pub column_count: u64,
+    pub users: Map<u32, str>,
+    pub groups: Map<u32, str>,
+}
+
+pub fn TableFormatter.new(show_icons: bool, columns: [ColumnKey; 6], column_count: u64) -> TableFormatter {
+    TableFormatter {
+        show_icons: show_icons,
+        last_minute: std.u64.MAX,
+        last_text: "",
+        last_width: 0u64,
+        last_perm_mode: .None,
+        last_perm_text: "",
+        last_size: .None,
+        size_text: "",
+        columns: columns,
+        column_count: column_count,
+        users: Map.new<u32, str>(),
+        groups: Map.new<u32, str>(),
+    }
+}
+
+// Consumes the bytes of an escape after its ESC, returning the next byte index.
+priv fn table_consume_escape_at(s: str, at: u64) -> u64 {
+    if at >= s.len() { return at }
+    let first: u8 = s.byte(at)
+    if first == 0x5bu8 {
+        let i: u64 = at + 1u64
+        while i < s.len() {
+            let c: u8 = s.byte(i)
+            let next: u64 = i + 1u64
+            if c >= 0x40u8 && c <= 0x7eu8 { return next }
+            i = next
+        }
+        return i
+    }
+    if first == 0x5du8 {
+        let i: u64 = at + 1u64
+        while i < s.len() {
+            let c: u8 = s.byte(i)
+            let next: u64 = i + 1u64
+            if c == 0x07u8 { return next }
+            if c == 0x1bu8 {
+                if next < s.len() && s.byte(next) == 0x5cu8 { return next + 1u64 }
+                return next
+            }
+            i = next
+        }
+        return i
+    }
+    at
+}
+
+pub fn TableFormatter.visible_width(s: str) -> u64 {
+    if !s.contains("\u{1b}") { return std.text.str_width(s) }
+    let width: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == 0x1bu8 {
+            i = table_consume_escape_at(s, i + 1u64)
+        } else {
+            let d: std.text.Decoded = std.text.decode_char(s, i)
+            width += std.text.char_width(d.c)
+            i += d.len
+        }
+    }
+    width
+}
+
+pub fn escape_display(text: str) -> str {
+    let b: [u8] = text
+    let needs: bool = false
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c < 0x20u8 || c == 0x7fu8 {
+            needs = true
+            break
+        }
+        i += 1u64
+    }
+    if !needs { return text.clone() }
+    let out: str = ""
+    for c: u32 in text.chars() {
+        if c == 10u32 {
+            out.push("\\n")
+        } else if c == 13u32 {
+            out.push("\\r")
+        } else if c == 9u32 {
+            out.push("\\t")
+        } else if (c >= 0u32 && c <= 0x1fu32) || c == 0x7fu32 {
+            out.push("\\x{")
+            let hi: u8 = std.enc.hex_digit_lower((c >> 4u32).to_u64())
+            let lo: u8 = std.enc.hex_digit_lower(c.to_u64() & 15u64)
+            out.push(std.text.from_scalar(hi.to_u32()))
+            out.push(std.text.from_scalar(lo.to_u32()))
+            out.push("}")
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+priv fn table_open_style(mut out: str, codes: str) {
+    out.push("\u{1b}[")
+    out.push(codes)
+    out.push("m")
+}
+
+priv fn table_style_to(mut st: TableStyleState, mut out: str, codes: str, colour: bool) {
+    if colour {
+        if codes != st.open {
+            if st.open.len() > 0u64 { out.push(RESET) }
+            if codes.len() > 0u64 { table_open_style(mut out, codes) }
+            st.open = codes.clone()
+        }
+    } else if st.open.len() > 0u64 {
+        out.push(RESET)
+        st.open = ""
+    }
+}
+
+priv fn table_emit_run(mut st: TableStyleState, mut out: str, codes: str, text: str, colour: bool) {
+    table_style_to(mut st, mut out, codes, colour)
+    out.push(text)
+}
+
+priv fn table_push_escaped(mut out: str, text: str) {
+    let b: [u8] = text
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c < 0x20u8 || c == 0x7fu8 {
+            let escaped: str = escape_display(text)
+            out.push(escaped)
+            return
+        }
+        i += 1u64
+    }
+    out.push(text)
+}
+
+priv fn table_emit_escaped_run(mut st: TableStyleState, mut out: str, codes: str, text: str, colour: bool) {
+    table_style_to(mut st, mut out, codes, colour)
+    table_push_escaped(mut out, text)
+}
+
+priv fn table_close_style(mut out: str, st: TableStyleState) {
+    if st.open.len() > 0u64 { out.push(RESET) }
+}
+
+priv fn table_runs_have_escape(runs: [TableCellRun; 11], end: u64) -> bool {
+    let i: u64 = 0u64
+    while i < end {
+        if runs[i].present && runs[i].text.contains("\u{1b}") { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn table_runs_any_codes(runs: [TableCellRun; 11], end: u64) -> bool {
+    let i: u64 = 0u64
+    while i < end {
+        if runs[i].present && runs[i].codes.len() > 0u64 { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn table_push_runs_range(mut out: str, runs: [TableCellRun; 11], start: u64, end: u64, colour: bool) {
+    let open: str = ""
+    let i: u64 = start
+    while i < end {
+        if runs[i].present {
+            let codes: str = if colour { runs[i].codes.clone() } else { "" }
+            if codes != open {
+                if open.len() > 0u64 { out.push(RESET) }
+                if codes.len() > 0u64 { table_open_style(mut out, codes) }
+                open = codes
+            }
+            out.push(runs[i].text)
+        }
+        i += 1u64
+    }
+    if open.len() > 0u64 { out.push(RESET) }
+}
+
+priv fn table_runs_text(runs: [TableCellRun; 11], end: u64, colour: bool) -> str {
+    let out: str = ""
+    table_push_runs_range(mut out, runs, 0u64, end, colour)
+    out
+}
+
+priv fn table_push_spaces(mut out: str, count: u64) {
+    let left: u64 = count
+    while left >= 32u64 {
+        out.push(TABLE_SPACE_CHUNK)
+        left -= 32u64
+    }
+    if left > 0u64 {
+        let piece: view str = TABLE_SPACE_CHUNK[0u64..left]
+        out.push(piece)
+    }
+}
+
+priv fn table_push_dashes(mut out: str, count: u64) {
+    let left: u64 = count
+    while left >= 32u64 {
+        out.push(TABLE_DASH_CHUNK)
+        left -= 32u64
+    }
+    if left > 0u64 {
+        let bytes: u64 = left * 3u64
+        let piece: view str = TABLE_DASH_CHUNK[0u64..bytes]
+        out.push(piece)
+    }
+}
+
+priv fn TableCell.runs_array(cell: TableCell) -> [TableCellRun; 11] {
+    match cell {
+        .Name { tree_prefix, icon, name, is_dir, codes, git, target } => {
+            let tree_run: TableCellRun = TableCellRun {}
+            if tree_prefix is .Some(prefix) {
+                tree_run = TableCellRun { present: true, codes: PALETTE_BORDER, text: prefix.clone() }
+            }
+            let icon_run: TableCellRun = TableCellRun {}
+            let icon_space: TableCellRun = TableCellRun {}
+            if icon is .Some(ic) {
+                icon_run = TableCellRun { present: true, codes: ic.codes.clone(), text: ic.text.clone() }
+                icon_space = TableCellRun { present: true, text: " " }
+            }
+            let tracked_run: TableCellRun = TableCellRun {}
+            let untracked_run: TableCellRun = TableCellRun {}
+            if git is .Some(status) {
+                if status.tracked is .Some(change) {
+                    tracked_run = TableCellRun { present: true, codes: git_style(change), text: git_change_icon(change) }
+                }
+                if status.untracked {
+                    untracked_run = TableCellRun { present: true, codes: PALETTE_GIT_UNTRACKED, text: git_untracked_icon() }
+                }
+            }
+            let has_git: bool = tracked_run.present || untracked_run.present
+            let has_both: bool = tracked_run.present && untracked_run.present
+            let git_space: TableCellRun = TableCellRun {}
+            if has_git { git_space = TableCellRun { present: true, text: " " } }
+            let tracked_space: TableCellRun = TableCellRun {}
+            if has_both { tracked_space = TableCellRun { present: true, text: " " } }
+            let arrow_run: TableCellRun = TableCellRun {}
+            let target_run: TableCellRun = TableCellRun {}
+            if target is .Some(t) {
+                arrow_run = TableCellRun { present: true, text: " -> " }
+                target_run = TableCellRun { present: true, text: t.clone() }
+            }
+            let slash_run: TableCellRun = TableCellRun {}
+            if is_dir { slash_run = TableCellRun { present: true, codes: codes.clone(), text: "/" } }
+            [
+                tree_run,
+                icon_run,
+                icon_space,
+                TableCellRun { present: true, codes: codes.clone(), text: name.clone() },
+                slash_run,
+                arrow_run,
+                target_run,
+                git_space,
+                tracked_run,
+                tracked_space,
+                untracked_run,
+            ]
+        }
+        .Painted { codes, text } => [
+            TableCellRun { present: true, codes: codes.clone(), text: text.clone() },
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+            TableCellRun {},
+        ],
+        .Permissions(mode) => {
+            let pruns: [Run; 4] = permission_runs(mode)
+            [
+                TableCellRun { present: true, codes: pruns[0].codes.clone(), text: pruns[0].text.clone() },
+                TableCellRun { present: true, codes: pruns[1].codes.clone(), text: pruns[1].text.clone() },
+                TableCellRun { present: true, codes: pruns[2].codes.clone(), text: pruns[2].text.clone() },
+                TableCellRun { present: true, codes: pruns[3].codes.clone(), text: pruns[3].text.clone() },
+                TableCellRun {},
+                TableCellRun {},
+                TableCellRun {},
+                TableCellRun {},
+                TableCellRun {},
+                TableCellRun {},
+                TableCellRun {},
+            ]
+        }
+    }
+}
+
+priv fn table_painted_text_width(codes: str, text: str, colour: bool) -> u64 {
+    if text.contains("\u{1b}") {
+        let cell: TableCell = TableCell.Painted { codes: codes.clone(), text: text.clone() }
+        return TableFormatter.visible_width(TableCell.text(cell, colour))
+    }
+    std.text.str_width(text)
+}
+
+priv fn table_escaped_width(text: str) -> u64 {
+    let b: [u8] = text
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u8 = b[i]
+        if c < 0x20u8 || c == 0x7fu8 {
+            return std.text.str_width(escape_display(text))
+        }
+        i += 1u64
+    }
+    std.text.str_width(text)
+}
+
+priv fn table_name_escape_parts(
+    tree_prefix: Option<str>,
+    icon: Option<TableCellIcon>,
+    name: str,
+    target: Option<str>,
+) -> bool {
+    if tree_prefix is .Some(prefix) && prefix.contains("\u{1b}") { return true }
+    if icon is .Some(ic) && ic.text.contains("\u{1b}") { return true }
+    if name.contains("\u{1b}") { return true }
+    if target is .Some(t) && t.contains("\u{1b}") { return true }
+    false
+}
+
+priv fn table_git_width(git: Option<GitStatus>) -> u64 {
+    if git is .Some(status) {
+        let tracked: Option<GitChange> = status.tracked
+        let has_tracked: bool = tracked is .Some(_)
+        let has_untracked: bool = status.untracked
+        if has_tracked || has_untracked {
+            let width: u64 = 1u64
+            if tracked is .Some(change) {
+                width += std.text.str_width(git_change_icon(change))
+            }
+            if has_tracked && has_untracked { width += 1u64 }
+            if has_untracked {
+                width += std.text.str_width(git_untracked_icon())
+            }
+            return width
+        }
+    }
+    0u64
+}
+
+priv fn table_name_prefix_width(
+    tree_prefix: Option<str>,
+    icon: Option<TableCellIcon>,
+    name: str,
+    is_dir: bool,
+    target: Option<str>,
+) -> u64 {
+    let width: u64 = 0u64
+    if tree_prefix is .Some(prefix) { width += std.text.str_width(prefix) }
+    if icon is .Some(ic) { width += std.text.str_width(ic.text) + 1u64 }
+    width += std.text.str_width(name)
+    if is_dir { width += 1u64 }
+    if target is .Some(t) { width += 4u64 + std.text.str_width(t) }
+    width
+}
+
+priv fn table_name_components_width(
+    tree_prefix: Option<str>,
+    icon: Option<TableCellIcon>,
+    name: str,
+    is_dir: bool,
+    target: Option<str>,
+    git: Option<GitStatus>,
+) -> u64 {
+    table_name_prefix_width(tree_prefix, icon, name, is_dir, target) + table_git_width(git)
+}
+
+priv fn table_emit_name_prefix(
+    mut st: TableStyleState,
+    mut out: str,
+    tree_prefix: Option<str>,
+    icon: Option<TableCellIcon>,
+    name: str,
+    is_dir: bool,
+    codes: str,
+    target: Option<str>,
+    colour: bool,
+) {
+    if tree_prefix is .Some(prefix) {
+        table_emit_run(mut st, mut out, PALETTE_BORDER, prefix, colour)
+    }
+    if icon is .Some(ic) {
+        table_emit_run(mut st, mut out, ic.codes, ic.text, colour)
+        table_emit_run(mut st, mut out, "", " ", colour)
+    }
+    table_emit_run(mut st, mut out, codes, name, colour)
+    if is_dir { table_emit_run(mut st, mut out, codes, "/", colour) }
+    if target is .Some(t) {
+        table_emit_run(mut st, mut out, "", " -> ", colour)
+        table_emit_run(mut st, mut out, "", t, colour)
+    }
+}
+
+priv fn table_emit_git(mut st: TableStyleState, mut out: str, git: Option<GitStatus>, colour: bool) {
+    if git is .Some(status) {
+        let tracked: Option<GitChange> = status.tracked
+        let has_tracked: bool = tracked is .Some(_)
+        let has_untracked: bool = status.untracked
+        if has_tracked || has_untracked {
+            table_emit_run(mut st, mut out, "", " ", colour)
+            if tracked is .Some(change) {
+                table_emit_run(mut st, mut out, git_style(change), git_change_icon(change), colour)
+            }
+            if has_tracked && has_untracked {
+                table_emit_run(mut st, mut out, "", " ", colour)
+            }
+            if has_untracked {
+                table_emit_run(mut st, mut out, PALETTE_GIT_UNTRACKED, git_untracked_icon(), colour)
+            }
+        }
+    }
+}
+
+priv fn table_push_name_entry(mut out: str, fmt: TableFormatter, entry: Entry, colour: bool) {
+    if !colour && !fmt.show_icons && entry.git_status is .None && entry.metadata.link_target is .None && entry.tree_prefix is .None {
+        let b: [u8] = entry.name
+        let clean: bool = true
+        let i: u64 = 0u64
+        while i < b.len {
+            let c: u8 = b[i]
+            if c < 0x20u8 || c == 0x7fu8 {
+                clean = false
+                break
+            }
+            i += 1u64
+        }
+        if clean {
+            out.push(entry.name)
+        } else {
+            out.push(escape_display(entry.name))
+        }
+        let is_dir: bool = entry.metadata.is_dir && !entry.metadata.is_symlink
+        if is_dir && !entry.name.ends_with("/") { out.push("/") }
+        return
+    }
+    let kind: FileKind = file_kind(entry.metadata)
+    let is_dir: bool = match kind { .Directory => true, _ => false }
+    let trailing_slash: bool = entry.name.ends_with("/")
+    let codes: str = file_style(kind)
+    let icon: Option<TableCellIcon> = .None
+    if fmt.show_icons {
+        let icon_name: str = if entry.raw_name.len() > 0u64 { "" } else { entry.name }
+        let icon_text: str = get_icon(icon_name, is_dir)
+        let icon_codes: str = match kind { .Symlink => PALETTE_SYMLINK_ICON, _ => file_style(kind) }
+        icon = .Some(TableCellIcon { codes: icon_codes, text: icon_text })
+    }
+    let git: Option<GitStatus> = if fmt.show_icons { entry.git_status } else { .None }
+    let st: TableStyleState = TableStyleState {}
+    if entry.tree_prefix is .Some(prefix) {
+        table_emit_run(mut st, mut out, PALETTE_BORDER, prefix, colour)
+    }
+    if icon is .Some(ic) {
+        table_emit_run(mut st, mut out, ic.codes, ic.text, colour)
+        table_emit_run(mut st, mut out, "", " ", colour)
+    }
+    table_emit_escaped_run(mut st, mut out, codes, entry.name, colour)
+    if is_dir && !trailing_slash { table_emit_run(mut st, mut out, codes, "/", colour) }
+    if entry.metadata.link_target is .Some(t) {
+        table_emit_run(mut st, mut out, "", " -> ", colour)
+        table_emit_escaped_run(mut st, mut out, "", t, colour)
+    }
+    table_emit_git(mut st, mut out, git, colour)
+    table_close_style(mut out, st)
+}
+
+pub fn TableCell.text(cell: TableCell, colour: bool) -> str {
+    let runs: [TableCellRun; 11] = TableCell.runs_array(cell)
+    table_runs_text(runs, 11u64, colour)
+}
+
+pub fn TableCell.width(cell: TableCell, colour: bool) -> u64 {
+    let fallback: bool = false
+    let width: u64 = 0u64
+    match cell {
+        .Name { tree_prefix, icon, name, is_dir, git, target, .. } => {
+            if table_name_escape_parts(tree_prefix, icon, name, target) {
+                fallback = true
+            } else {
+                width = table_name_components_width(tree_prefix, icon, name, is_dir, target, git)
+            }
+        }
+        .Painted { text, .. } => {
+            if text.contains("\u{1b}") {
+                fallback = true
+            } else {
+                width = std.text.str_width(text)
+            }
+        }
+        .Permissions(_) => {
+            width = 4u64
+        }
+    }
+    if fallback { return TableFormatter.visible_width(TableCell.text(cell, colour)) }
+    width
+}
+
+pub fn TableFormatter.truncate_cell(content: str, max: u64) -> str {
+    if TableFormatter.visible_width(content) <= max { return content.clone() }
+    if max == 0u64 { return "" }
+    if max == 1u64 { return "…" }
+    let out: str = ""
+    let width: u64 = 0u64
+    let at: u64 = 0u64
+    let done: bool = false
+    while at < content.len() && !done {
+        if content.byte(at) == 0x1bu8 {
+            let end: u64 = table_consume_escape_at(content, at + 1u64)
+            let piece: view str = content[at..end]
+            out.push(piece)
+            at = end
+        } else {
+            let d: std.text.Decoded = std.text.decode_char(content, at)
+            let cw: u64 = std.text.char_width(d.c)
+            if width + cw > max - 1u64 {
+                done = true
+            } else {
+                let piece: view str = content[at..at + d.len]
+                out.push(piece)
+                width += cw
+                at += d.len
+            }
+        }
+    }
+    out.push("…")
+    if content.contains("\u{1b}") { out.push(RESET) }
+    out
+}
+
+priv fn table_push_truncated_runs(mut out: str, runs: [TableCellRun; 11], end: u64, colour: bool, max: u64) -> u64 {
+    if table_runs_have_escape(runs, end) {
+        let full: str = table_runs_text(runs, end, colour)
+        let truncated: str = TableFormatter.truncate_cell(full, max)
+        let width: u64 = TableFormatter.visible_width(truncated)
+        out.push(truncated)
+        return width
+    }
+    if max == 0u64 { return 0u64 }
+    if max == 1u64 {
+        out.push("…")
+        return 1u64
+    }
+    let open: str = ""
+    let kept: u64 = 0u64
+    let run_idx: u64 = 0u64
+    let stop: bool = false
+    while run_idx < end && !stop {
+        if runs[run_idx].present {
+            let codes: str = if colour { runs[run_idx].codes.clone() } else { "" }
+            if codes != open {
+                if open.len() > 0u64 { out.push(RESET) }
+                if codes.len() > 0u64 { table_open_style(mut out, codes) }
+                open = codes
+            }
+            for c: u32 in runs[run_idx].text.chars() {
+                let cw: u64 = std.text.char_width(std.text.Char(c))
+                if kept + cw > max - 1u64 {
+                    stop = true
+                    break
+                }
+                kept += cw
+                std.text.push_char(mut out, std.text.Char(c))
+            }
+        }
+        run_idx += 1u64
+    }
+    out.push("…")
+    if colour && table_runs_any_codes(runs, end) { out.push(RESET) }
+    kept + 1u64
+}
+
+pub fn table_push_truncated_cell(mut out: str, cell: TableCell, colour: bool, max: u64) -> u64 {
+    let runs: [TableCellRun; 11] = TableCell.runs_array(cell)
+    table_push_truncated_runs(mut out, runs, 11u64, colour, max)
+}
+
+pub fn table_push_truncated_git(mut out: str, cell: TableCell, colour: bool, width: u64) -> bool {
+    let git_present: bool = match cell {
+        .Name { git, .. } => git.is_some(),
+        _ => false,
+    }
+    if !git_present { return false }
+    let runs: [TableCellRun; 11] = TableCell.runs_array(cell)
+    let suffix_width: u64 = 0u64
+    let i: u64 = 7u64
+    while i < 11u64 {
+        if runs[i].present { suffix_width += TableFormatter.visible_width(runs[i].text) }
+        i += 1u64
+    }
+    if suffix_width == 0u64 || suffix_width >= width { return false }
+    let prefix_width: u64 = 0u64
+    if table_runs_have_escape(runs, 7u64) {
+        let prefix_text: str = table_runs_text(runs, 7u64, colour)
+        prefix_width = TableFormatter.visible_width(prefix_text)
+    } else {
+        let j: u64 = 0u64
+        while j < 7u64 {
+            if runs[j].present { prefix_width += std.text.str_width(runs[j].text) }
+            j += 1u64
+        }
+    }
+    let available: u64 = width - suffix_width
+    let used: u64 = 0u64
+    if prefix_width <= available {
+        table_push_runs_range(mut out, runs, 0u64, 7u64, colour)
+        used = prefix_width
+    } else {
+        used = table_push_truncated_runs(mut out, runs, 7u64, colour, available)
+    }
+    table_push_spaces(mut out, width - used - suffix_width)
+    table_push_runs_range(mut out, runs, 7u64, 11u64, colour)
+    true
+}
+
+priv fn table_cell_name_has_escape(cell: TableCell) -> bool {
+    match cell {
+        .Name { tree_prefix, icon, name, target, .. } => table_name_escape_parts(tree_prefix, icon, name, target),
+        _ => false,
+    }
+}
+
+priv fn table_push_right_aligned_git_runs(mut out: str, cell: TableCell, colour: bool, width: u64) -> bool {
+    let runs: [TableCellRun; 11] = TableCell.runs_array(cell)
+    let prefix_width: u64 = 0u64
+    let suffix_width: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 7u64 {
+        if runs[i].present { prefix_width += TableFormatter.visible_width(runs[i].text) }
+        i += 1u64
+    }
+    let j: u64 = 7u64
+    while j < 11u64 {
+        if runs[j].present { suffix_width += TableFormatter.visible_width(runs[j].text) }
+        j += 1u64
+    }
+    table_push_runs_range(mut out, runs, 0u64, 7u64, colour)
+    let total: u64 = prefix_width + suffix_width
+    let pad: u64 = if total < width { width - total } else { 0u64 }
+    table_push_spaces(mut out, pad)
+    table_push_runs_range(mut out, runs, 7u64, 11u64, colour)
+    true
+}
+
+priv fn table_push_right_aligned_git(mut out: str, cell: TableCell, colour: bool, width: u64) -> bool {
+    let git_present: bool = match cell {
+        .Name { git, .. } => git.is_some(),
+        _ => false,
+    }
+    if !git_present { return false }
+    if table_cell_name_has_escape(cell) {
+        return table_push_right_aligned_git_runs(mut out, cell, colour, width)
+    }
+    match cell {
+        .Name { tree_prefix, icon, name, is_dir, codes, target, git } => {
+            let prefix_width: u64 = table_name_prefix_width(tree_prefix, icon, name, is_dir, target)
+            let suffix_width: u64 = table_git_width(git)
+            let st: TableStyleState = TableStyleState {}
+            table_emit_name_prefix(mut st, mut out, tree_prefix, icon, name, is_dir, codes, target, colour)
+            table_close_style(mut out, st)
+            let total: u64 = prefix_width + suffix_width
+            let pad: u64 = if total < width { width - total } else { 0u64 }
+            table_push_spaces(mut out, pad)
+            let st2: TableStyleState = TableStyleState {}
+            table_emit_git(mut st2, mut out, git, colour)
+            table_close_style(mut out, st2)
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn table_push_cell_runs(mut out: str, cell: TableCell, colour: bool) {
+    match cell {
+        .Name { tree_prefix, icon, name, is_dir, codes, git, target } => {
+            let st: TableStyleState = TableStyleState {}
+            table_emit_name_prefix(mut st, mut out, tree_prefix, icon, name, is_dir, codes, target, colour)
+            table_emit_git(mut st, mut out, git, colour)
+            table_close_style(mut out, st)
+        }
+        .Painted { codes, text } => {
+            let st: TableStyleState = TableStyleState {}
+            table_emit_run(mut st, mut out, codes, text, colour)
+            table_close_style(mut out, st)
+        }
+        .Permissions(mode) => {
+            let pruns: [Run; 4] = permission_runs(mode)
+            let st: TableStyleState = TableStyleState {}
+            let i: u64 = 0u64
+            while i < 4u64 {
+                table_emit_run(mut st, mut out, pruns[i].codes, pruns[i].text, colour)
+                i += 1u64
+            }
+            table_close_style(mut out, st)
+        }
+    }
+}
+
+pub fn TableFormatter.shrink_to_budget(mut widths: Vec<u64>, budget: u64) {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < widths.len() {
+        total += widths[i]
+        i += 1u64
+    }
+    while total > budget {
+        let max_width: u64 = 0u64
+        let idx: u64 = 0u64
+        let found: bool = false
+        let j: u64 = 0u64
+        while j < widths.len() {
+            let w: u64 = widths[j]
+            if !found || w >= max_width {
+                max_width = w
+                idx = j
+                found = true
+            }
+            j += 1u64
+        }
+        if !found || widths[idx] == 0u64 { break }
+        widths[idx] -= 1u64
+        total -= 1u64
+    }
+}
+
+priv fn table_refresh_timestamp(mut fmt: TableFormatter, seconds: u64) needs { std.sys.Clock } {
+    let minute: u64 = seconds / 60u64
+    if fmt.last_minute != minute {
+        let text: str = date_text(seconds)
+        std.text.clear(mut fmt.last_text)
+        std.text.push(mut fmt.last_text, text)
+        fmt.last_minute = minute
+        let width: u64 = std.text.str_width(fmt.last_text)
+        fmt.last_width = width
+    }
+}
+
+priv fn table_size_text(mut fmt: TableFormatter, size: u64) {
+    let current: Option<u64> = fmt.last_size
+    if current is .Some(prev) && prev == size { return }
+    std.text.clear(mut fmt.size_text)
+    push_size_text(mut fmt.size_text, size)
+    fmt.last_size = .Some(size)
+}
+
+priv fn table_refresh_permission(mut fmt: TableFormatter, mode: u32, colour: bool) {
+    let current: Option<u32> = fmt.last_perm_mode
+    if current is .Some(prev) && prev == mode { return }
+    std.text.clear(mut fmt.last_perm_text)
+    let pruns: [Run; 4] = permission_runs(mode)
+    let st: TableStyleState = TableStyleState {}
+    let i: u64 = 0u64
+    while i < 4u64 {
+        table_emit_run(mut st, mut fmt.last_perm_text, pruns[i].codes, pruns[i].text, colour)
+        i += 1u64
+    }
+    table_close_style(mut fmt.last_perm_text, st)
+    fmt.last_perm_mode = .Some(mode)
+}
+
+pub fn TableFormatter.format_timestamp(mut fmt: TableFormatter, seconds: u64) -> str needs { std.sys.Clock } {
+    if seconds == 0u64 { return "-" }
+    table_refresh_timestamp(mut fmt, seconds)
+    fmt.last_text.clone()
+}
+
+priv fn table_number_text(value: u32) -> str {
+    let out: str = ""
+    std.text.push_u64(mut out, value.to_u64())
+    out
+}
+
+priv fn table_lookup_id(path: str, id: u32) -> str needs { std.sys.Fs } {
+    let content: str = std.sys.Fs.read_text(path) ?? ""
+    let lines: Vec<str> = content.lines()
+    let want: u64 = id.to_u64()
+    for line in lines {
+        let parts: Vec<str> = line.split(":")
+        if parts.len() >= 3u64 {
+            let parsed: u64 = std.num.parse_u64(parts[2]) ?? std.u64.MAX
+            if parsed == want { return parts[0].clone() }
+        }
+    }
+    table_number_text(id)
+}
+
+priv fn table_resolve_user(uid: u32) -> str needs { std.sys.Fs } {
+    table_lookup_id("/etc/passwd", uid)
+}
+
+priv fn table_resolve_group(gid: u32) -> str needs { std.sys.Fs } {
+    table_lookup_id("/etc/group", gid)
+}
+
+priv fn table_cached_id_name(mut cache: Map<u32, str>, id: u32, is_group: bool) -> str needs { std.sys.Fs } {
+    let existing: Option<str> = cache.lookup(id)
+    match existing {
+        .Some(v) => v,
+        .None => {
+            let resolved: str = if is_group { table_resolve_group(id) } else { table_resolve_user(id) }
+            cache.insert(id, resolved.clone())
+            resolved
+        }
+    }
+}
+
+priv fn table_entry_name_width(fmt: TableFormatter, entry: Entry, colour: bool) -> u64 {
+    let tree_escape: bool = if entry.tree_prefix is .Some(prefix) { prefix.contains("\u{1b}") } else { false }
+    if tree_escape {
+        let cell: TableCell = table_render_name_cell(fmt, entry)
+        return TableCell.width(cell, colour)
+    }
+    let kind: FileKind = file_kind(entry.metadata)
+    let is_dir: bool = match kind { .Directory => true, _ => false }
+    let trailing_slash: bool = entry.name.ends_with("/")
+    let width: u64 = 0u64
+    if entry.tree_prefix is .Some(prefix) { width += std.text.str_width(prefix) }
+    if fmt.show_icons {
+        let icon_name: str = if entry.raw_name.len() > 0u64 { "" } else { entry.name }
+        let icon_text: str = get_icon(icon_name, is_dir)
+        width += std.text.str_width(icon_text) + 1u64
+    }
+    width += table_escaped_width(entry.name)
+    if is_dir && !trailing_slash { width += 1u64 }
+    if entry.metadata.link_target is .Some(t) {
+        width += 4u64 + table_escaped_width(t)
+    }
+    let git: Option<GitStatus> = if fmt.show_icons { entry.git_status } else { .None }
+    width += table_git_width(git)
+    width
+}
+
+priv fn table_render_name_cell(fmt: TableFormatter, entry: Entry) -> TableCell {
+    let kind: FileKind = file_kind(entry.metadata)
+    let is_dir: bool = match kind { .Directory => true, _ => false }
+    let trailing_slash: bool = entry.name.ends_with("/")
+    let icon: Option<TableCellIcon> = .None
+    if fmt.show_icons {
+        let icon_name: str = if entry.raw_name.len() > 0u64 { "" } else { entry.name }
+        let icon_text: str = get_icon(icon_name, is_dir)
+        let icon_codes: str = match kind { .Symlink => PALETTE_SYMLINK_ICON, _ => file_style(kind) }
+        icon = .Some(TableCellIcon { codes: icon_codes, text: icon_text })
+    }
+    let git: Option<GitStatus> = if fmt.show_icons { entry.git_status } else { .None }
+    let target: Option<str> = match entry.metadata.link_target {
+        .Some(t) => .Some(escape_display(t)),
+        .None => .None,
+    }
+    TableCell.Name {
+        tree_prefix: entry.tree_prefix.clone(),
+        icon: icon,
+        name: escape_display(entry.name),
+        is_dir: is_dir && !trailing_slash,
+        codes: file_style(kind),
+        git: git,
+        target: target,
+    }
+}
+
+priv fn TableFormatter.render_cell(mut fmt: TableFormatter, entry: Entry, column: ColumnKey) -> TableCell needs { std.sys.Fs, std.sys.Clock } {
+    match column {
+        .Permissions => TableCell.Permissions(entry.metadata.permissions),
+        .Size => {
+            table_size_text(mut fmt, entry.metadata.size)
+            TableCell.Painted { codes: PALETTE_SIZE, text: fmt.size_text.clone() }
+        }
+        .Modified => TableCell.Painted { codes: PALETTE_DATE, text: TableFormatter.format_timestamp(mut fmt, entry.metadata.modified) },
+        .User => {
+            let name: str = table_cached_id_name(mut fmt.users, entry.metadata.uid, false)
+            TableCell.Painted { codes: PALETTE_USER, text: name }
+        }
+        .Group => {
+            let name: str = table_cached_id_name(mut fmt.groups, entry.metadata.gid, true)
+            TableCell.Painted { codes: PALETTE_GROUP, text: name }
+        }
+        .Name => table_render_name_cell(fmt, entry),
+    }
+}
+
+priv fn table_push_direct_cell(mut out: str, mut fmt: TableFormatter, entry: Entry, column: ColumnKey, colour: bool) needs { std.sys.Fs, std.sys.Clock } {
+    match column {
+        .Permissions => {
+            table_refresh_permission(mut fmt, entry.metadata.permissions, colour)
+            out.push(fmt.last_perm_text)
+        }
+        .Size => {
+            table_size_text(mut fmt, entry.metadata.size)
+            if colour {
+                push_painted(mut out, PALETTE_SIZE, fmt.size_text, colour)
+            } else {
+                out.push(fmt.size_text)
+            }
+        }
+        .Modified => {
+            let modified: u64 = entry.metadata.modified
+            if modified == 0u64 {
+                if colour {
+                    push_painted(mut out, PALETTE_DATE, "-", colour)
+                } else {
+                    out.push("-")
+                }
+            } else {
+                table_refresh_timestamp(mut fmt, modified)
+                if colour {
+                    push_painted(mut out, PALETTE_DATE, fmt.last_text, colour)
+                } else {
+                    out.push(fmt.last_text)
+                }
+            }
+        }
+        .User => {
+            let name: str = table_cached_id_name(mut fmt.users, entry.metadata.uid, false)
+            if colour {
+                push_painted(mut out, PALETTE_USER, name, colour)
+            } else {
+                out.push(name)
+            }
+        }
+        .Group => {
+            let name: str = table_cached_id_name(mut fmt.groups, entry.metadata.gid, true)
+            if colour {
+                push_painted(mut out, PALETTE_GROUP, name, colour)
+            } else {
+                out.push(name)
+            }
+        }
+        .Name => table_push_name_entry(mut out, fmt, entry, colour),
+    }
+}
+
+priv fn table_push_header(headers: Vec<str>, widths: Vec<u64>, colored_pipe: str, colour: bool, mut out: str) {
+    out.push(colored_pipe)
+    let i: u64 = 0u64
+    while i < widths.len() {
+        let width: u64 = widths[i]
+        let title: str = TableFormatter.truncate_cell(headers[i], width)
+        out.push(" ")
+        let styled: bool = push_style(mut out, PALETTE_HEADER, colour)
+        out.push(title)
+        let title_width: u64 = TableFormatter.visible_width(title)
+        if width > title_width { table_push_spaces(mut out, width - title_width) }
+        if styled { out.push(RESET) }
+        out.push(" ")
+        out.push(colored_pipe)
+        i += 1u64
+    }
+    out.push("\n")
+}
+
+priv fn table_push_border(mut out: str, left: str, join: str, right: str, widths: Vec<u64>, colour: bool) {
+    let styled: bool = push_style(mut out, PALETTE_BORDER, colour)
+    out.push(left)
+    let i: u64 = 0u64
+    while i < widths.len() {
+        let count: u64 = widths[i] + TABLE_PADDING * 2u64
+        table_push_dashes(mut out, count)
+        if i + 1u64 < widths.len() { out.push(join) }
+        i += 1u64
+    }
+    out.push(right)
+    if styled { out.push(RESET) }
+}
+
+pub fn TableFormatter.format(mut fmt: TableFormatter, files: [Entry], colour: bool, term_width: Option<u64>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if files.len() == 0u64 { return "" }
+    fmt.last_perm_mode = .None
+    let columns: [ColumnKey; 6] = fmt.columns
+    let headers: Vec<str> = []
+    let widths: Vec<u64> = []
+    let ci: u64 = 0u64
+    while ci < fmt.column_count {
+        let header: str = ColumnKey.header_label(columns[ci])
+        let header_width: u64 = TableFormatter.visible_width(header)
+        headers.push(header)
+        widths.push(header_width)
+        ci += 1u64
+    }
+    let row_widths: Vec<[u64; 6]> = Vec.with_capacity<[u64; 6]>(files.len())
+    for entry in files {
+        let row: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+        let idx: u64 = 0u64
+        while idx < fmt.column_count {
+            let width: u64 = match columns[idx] {
+                .Permissions => 4u64,
+                .Size => {
+                    table_size_text(mut fmt, entry.metadata.size)
+                    fmt.size_text.len()
+                },
+                .Modified => {
+                    let modified: u64 = entry.metadata.modified
+                    if modified == 0u64 {
+                        1u64
+                    } else {
+                        table_refresh_timestamp(mut fmt, modified)
+                        fmt.last_width
+                    }
+                },
+                .User => {
+                    let name: str = table_cached_id_name(mut fmt.users, entry.metadata.uid, false)
+                    table_painted_text_width(PALETTE_USER, name, colour)
+                },
+                .Group => {
+                    let name: str = table_cached_id_name(mut fmt.groups, entry.metadata.gid, true)
+                    table_painted_text_width(PALETTE_GROUP, name, colour)
+                },
+                .Name => table_entry_name_width(fmt, entry, colour),
+            }
+            row[idx] = width
+            if width > widths[idx] { widths[idx] = width }
+            idx += 1u64
+        }
+        row_widths.push(row)
+    }
+    if term_width is .Some(tw) {
+        let overhead: u64 = fmt.column_count * (TABLE_PADDING * 2u64 + 1u64) + 1u64
+        let budget: u64 = if tw > overhead { tw - overhead } else { 0u64 }
+        TableFormatter.shrink_to_budget(mut widths, budget)
+    }
+    let colored_pipe: str = ""
+    push_painted(mut colored_pipe, PALETTE_BORDER, "│", colour)
+    let sep: str = " "
+    sep.push(colored_pipe)
+    let content_bytes: u64 = 0u64
+    let wi: u64 = 0u64
+    while wi < fmt.column_count {
+        content_bytes = content_bytes.saturating_add(widths[wi])
+        wi += 1u64
+    }
+    let per_line: u64 = content_bytes.saturating_add(fmt.column_count.saturating_mul(16u64)).saturating_add(16u64)
+    let line_count: u64 = files.len().saturating_add(5u64)
+    let output: str = std.text.with_capacity(per_line.saturating_mul(line_count))
+    table_push_border(mut output, "┌", "┬", "┐", widths, colour)
+    output.push("\n")
+    table_push_header(headers, widths, colored_pipe, colour, mut output)
+    table_push_border(mut output, "├", "┼", "┤", widths, colour)
+    output.push("\n")
+    let file_idx: u64 = 0u64
+    for entry in files {
+        output.push(colored_pipe)
+        let idx: u64 = 0u64
+        while idx < fmt.column_count {
+            let column: ColumnKey = columns[idx]
+            let width: u64 = widths[idx]
+            let cell_width: u64 = row_widths[file_idx][idx]
+            output.push(" ")
+            let padding: u64 = 0u64
+            if cell_width <= width && !(column is .Name && fmt.show_icons && entry.git_status is .Some(_)) {
+                if column is .Size {
+                    table_push_spaces(mut output, width - cell_width)
+                    table_push_direct_cell(mut output, mut fmt, entry, column, colour)
+                    padding = 0u64
+                } else {
+                    table_push_direct_cell(mut output, mut fmt, entry, column, colour)
+                    padding = width - cell_width
+                }
+            } else {
+                let cell: TableCell = TableFormatter.render_cell(mut fmt, entry, column)
+                if cell_width > width {
+                    if table_push_truncated_git(mut output, cell, colour, width) {
+                        padding = 0u64
+                    } else {
+                        let used: u64 = table_push_truncated_cell(mut output, cell, colour, width)
+                        padding = width - used
+                    }
+                } else if column is .Size {
+                    table_push_spaces(mut output, width - cell_width)
+                    table_push_cell_runs(mut output, cell, colour)
+                    padding = 0u64
+                } else if table_push_right_aligned_git(mut output, cell, colour, width) {
+                    padding = 0u64
+                } else {
+                    table_push_cell_runs(mut output, cell, colour)
+                    padding = width - cell_width
+                }
+            }
+            if padding > 0u64 {
+                table_push_spaces(mut output, padding)
+            }
+            output.push(sep)
+            idx += 1u64
+        }
+        output.push("\n")
+        file_idx += 1u64
+    }
+    table_push_border(mut output, "└", "┴", "┘", widths, colour)
+    output.push("\n")
+    output
+}
+
+pub fn TableFormatter.format_tree(fmt: TableFormatter, files: [Entry], colour: bool) -> str {
+    let output: str = std.text.with_capacity(files.len().saturating_mul(32u64))
+    for entry in files {
+        let cell: TableCell = table_render_name_cell(fmt, entry)
+        table_push_cell_runs(mut output, cell, colour)
+        output.push("\n")
+    }
+    output
+}

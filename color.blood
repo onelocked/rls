@@ -1,0 +1,173 @@
+namespace rls
+
+pub const PALETTE_BORDER: str = "90"
+pub const PALETTE_HEADER: str = "1;34"
+pub const PALETTE_DIRECTORY: str = "34;1"
+pub const PALETTE_SYMLINK: str = "36;3;4"
+pub const PALETTE_SYMLINK_ICON: str = "36"
+pub const PALETTE_EXECUTABLE: str = "32;1"
+pub const PALETTE_SIZE: str = "32"
+pub const PALETTE_DATE: str = "34"
+pub const PALETTE_USER: str = "36"
+pub const PALETTE_GROUP: str = "90"
+pub const PALETTE_PERMISSION_DIR: str = "34"
+pub const PALETTE_PERMISSION_READ: str = "36"
+pub const PALETTE_PERMISSION_WRITE: str = "33"
+pub const PALETTE_PERMISSION_EXEC: str = "31"
+pub const PALETTE_PERMISSION_NONE: str = "90"
+pub const PALETTE_GIT_MODIFIED: str = "33"
+pub const PALETTE_GIT_ADDED: str = "32"
+pub const PALETTE_GIT_DELETED: str = "31"
+pub const PALETTE_GIT_RENAMED: str = "36"
+pub const PALETTE_GIT_UNTRACKED: str = "35"
+pub const PALETTE_GIT_CONFLICTED: str = "31;1"
+pub const ESC: str = "\u{1b}"
+pub const RESET: str = "\u{1b}[0m"
+
+pub struct Run {
+    pub codes: str = "",
+    pub text: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub enum FileKind {
+    Directory,
+    Symlink,
+    Executable,
+    File,
+}
+
+priv const DIGITS: [str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"]
+
+pub fn is_executable_mode(mode: u32) -> bool {
+    (mode & 0o111u32) != 0u32
+}
+
+pub fn file_kind(metadata: EntryMetadata) -> FileKind {
+    if metadata.is_symlink {
+        FileKind.Symlink
+    } else if metadata.is_dir {
+        FileKind.Directory
+    } else if is_executable_mode(metadata.permissions) {
+        FileKind.Executable
+    } else {
+        FileKind.File
+    }
+}
+
+pub fn file_style(kind: FileKind) -> str {
+    match kind {
+        .Directory => PALETTE_DIRECTORY,
+        .Symlink => PALETTE_SYMLINK,
+        .Executable => PALETTE_EXECUTABLE,
+        .File => "",
+    }
+}
+
+pub fn git_style(change: GitChange) -> str {
+    match change {
+        .Modified => PALETTE_GIT_MODIFIED,
+        .Added => PALETTE_GIT_ADDED,
+        .Deleted => PALETTE_GIT_DELETED,
+        .Renamed => PALETTE_GIT_RENAMED,
+        .Conflicted => PALETTE_GIT_CONFLICTED,
+    }
+}
+
+pub fn permission_runs(mode: u32) -> [Run; 4] {
+    let fmt: u32 = mode & 0o170000u32
+    let is_link: bool = fmt == 0o120000u32
+    let is_dir: bool = fmt == 0o040000u32
+    let kind: str = if is_link {
+        "l"
+    } else if is_dir {
+        "d"
+    } else {
+        "-"
+    }
+    let kind_codes: str = if is_link || is_dir { PALETTE_PERMISSION_DIR } else { PALETTE_PERMISSION_NONE }
+    let perms: u32 = mode & 0o777u32
+    let read_digit: u64 = ((perms >> 6u32) & 7u32).to_u64()
+    let write_digit: u64 = ((perms >> 3u32) & 7u32).to_u64()
+    let exec_digit: u64 = (perms & 7u32).to_u64()
+    [
+        Run { codes: kind_codes, text: kind },
+        Run { codes: PALETTE_PERMISSION_READ, text: DIGITS[read_digit] },
+        Run { codes: PALETTE_PERMISSION_WRITE, text: DIGITS[write_digit] },
+        Run { codes: PALETTE_PERMISSION_EXEC, text: DIGITS[exec_digit] },
+    ]
+}
+
+pub fn push_style(mut out: str, codes: str, colour: bool) -> bool {
+    if !colour || codes.len() == 0u64 { return false }
+    out.push("\u{1b}[")
+    out.push(codes)
+    out.push("m")
+    true
+}
+
+pub fn push_painted(mut out: str, codes: str, text: str, colour: bool) {
+    if !colour || codes.len() == 0u64 {
+        out.push(text)
+        return
+    }
+    out.push("\u{1b}[")
+    out.push(codes)
+    out.push("m")
+    out.push(text)
+    out.push(RESET)
+}
+
+pub fn push_size_text(mut out: str, size: u64) {
+    if size <= 1023u64 {
+        std.text.push_u64(mut out, size)
+        out.push("B")
+        return
+    }
+    let scale: u64 = if size <= 1_048_575u64 {
+        1024u64
+    } else if size <= 1_073_741_823u64 {
+        1_048_576u64
+    } else {
+        1_073_741_824u64
+    }
+    let unit: str = if scale == 1024u64 { "K" } else if scale == 1_048_576u64 { "M" } else { "G" }
+    let whole: u64 = size / scale
+    let num: u64 = (size % scale) * 10u64
+    let tenths: u64 = num / scale
+    let rem: u64 = num % scale
+    let twice: u64 = rem * 2u64
+    if twice > scale || (twice == scale && (tenths & 1u64) == 1u64) {
+        tenths += 1u64
+    }
+    std.text.push_u64(mut out, whole + tenths / 10u64)
+    out.push(".")
+    std.text.push_u64(mut out, tenths % 10u64)
+    out.push(unit)
+}
+
+pub fn date_text(seconds: u64) -> str needs { std.sys.Clock } {
+    let dt: std.time.DateTime = if seconds <= 9_223_372_036u64 {
+        let ts: std.time.Timestamp = std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000i64 }
+        try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    } else {
+        let raw_days: u64 = seconds / 86400u64
+        let days: i64 = if raw_days > std.time.CIVIL_MAX_DAY.to_u64() {
+            std.time.CIVIL_MAX_DAY
+        } else {
+            raw_days.to_i64()
+        }
+        let rem: u64 = seconds % 86400u64
+        let date: std.time.Date = std.time.civil_from_days(days)
+        std.time.DateTime {
+            date: date,
+            time: std.time.TimeOfDay {
+                hour: std.time.Hour((rem / 3600u64).to_u8()),
+                minute: std.time.Minute(((rem % 3600u64) / 60u64).to_u8()),
+                second: std.time.Second((rem % 60u64).to_u8()),
+                nano: std.time.Nano(0u32),
+            },
+        }
+    }
+    std.time.format_civil(dt, "%b %d %H:%M")
+}

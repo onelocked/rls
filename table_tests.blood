@@ -1,0 +1,379 @@
+namespace rls
+
+priv fn table_test_git_lines() -> (Vec<str>, str, str) needs { std.sys.Fs, std.sys.Clock } {
+    let entries: Vec<Entry> = [
+        Entry { name: "a", git_status: .Some(GitStatus { untracked: true, tracked: .None }) },
+        Entry { name: "longname", git_status: .Some(GitStatus { untracked: false, tracked: .None }) },
+    ]
+    let formatter: TableFormatter = TableFormatter.new(true, [ColumnKey.Name; 6], 1u64)
+    let output: str = formatter.format(entries, false, .None)
+    let file_icon: str = get_icon("a", false)
+    let untracked: str = git_untracked_icon()
+    let found: Vec<str> = []
+    let lines: Vec<str> = output.lines()
+    for line in lines {
+        if line.contains(file_icon) { found.push(line.clone()) }
+    }
+    (found, file_icon, untracked)
+}
+
+priv fn table_test_truncated_name_cell() -> TableCell {
+    TableCell.Name {
+        tree_prefix: .None,
+        icon: .Some(TableCellIcon { codes: "36", text: "\u{f07b}" }),
+        name: "日本語filename",
+        is_dir: true,
+        codes: "34;1",
+        git: .None,
+        target: .Some("somewhere"),
+    }
+}
+
+priv fn table_test_truncated_git_case() -> (TableCell, str, u64) {
+    let file_icon: str = get_icon("x", false)
+    let modified: str = git_change_icon(GitChange.Modified)
+    let untracked: str = git_untracked_icon()
+    let suffix: str = " ${modified} ${untracked}"
+    let suffix_width: u64 = TableFormatter.visible_width(suffix)
+    let cell: TableCell = TableCell.Name {
+        tree_prefix: .None,
+        icon: .Some(TableCellIcon { codes: "36", text: file_icon }),
+        name: "longfilename_modified_0123456789.txt",
+        is_dir: false,
+        codes: "",
+        git: .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }),
+        target: .None,
+    }
+    (cell, suffix, suffix_width)
+}
+
+priv fn table_test_control_entry() -> Entry {
+    Entry {
+        name: "a\nb\tc\u{1b}[31md",
+        metadata: EntryMetadata { link_target: .Some("tar\u{1b}[31mget\n") },
+        tree_prefix: .Some("├── "),
+    }
+}
+
+test "table visible width counts plain text" {
+    assert TableFormatter.visible_width("abc") == 3u64
+}
+
+test "table visible width ignores csi sequences" {
+    assert TableFormatter.visible_width("\u{1b}[31mabc\u{1b}[0m") == 3u64
+}
+
+test "table visible width ignores osc sequences" {
+    assert TableFormatter.visible_width("\u{1b}]8;;https://x\u{7}abc\u{1b}]8;;\u{7}") == 3u64
+}
+
+test "table visible width counts cjk width" {
+    assert TableFormatter.visible_width("日本語") == 6u64
+}
+
+test "table truncate clips text with ellipsis" {
+    assert TableFormatter.truncate_cell("abcdef", 4u64) == "abc…"
+}
+
+test "table truncate resulting width fits" {
+    assert TableFormatter.visible_width(TableFormatter.truncate_cell("abcdef", 4u64)) == 4u64
+}
+
+test "table truncate keeps short text" {
+    assert TableFormatter.truncate_cell("abc", 5u64) == "abc"
+}
+
+test "table truncate zero width is empty" {
+    assert TableFormatter.truncate_cell("abc", 0u64) == ""
+}
+
+test "table truncate width one is ellipsis" {
+    assert TableFormatter.truncate_cell("abc", 1u64) == "…"
+}
+
+test "table truncate accounts for cjk width" {
+    assert TableFormatter.truncate_cell("日本語", 4u64) == "日…"
+}
+
+test "table truncate preserves styles and resets" {
+    assert TableFormatter.truncate_cell("\u{1b}[31mabcdef\u{1b}[0m", 4u64) == "\u{1b}[31mabc…\u{1b}[0m"
+}
+
+test "table shrink trims widest column" {
+    let widths: Vec<u64> = [10u64, 3u64, 2u64]
+    TableFormatter.shrink_to_budget(mut widths, 10u64)
+    assert widths[0] == 5u64 && widths[1] == 3u64 && widths[2] == 2u64
+}
+
+test "table shrink trims last of tied widest columns" {
+    let widths: Vec<u64> = [5u64, 5u64]
+    TableFormatter.shrink_to_budget(mut widths, 9u64)
+    assert widths[0] == 5u64 && widths[1] == 4u64
+}
+
+test "table timestamp caches same minute" {
+    provide { std.sys.Clock.Live } {
+        let formatter: TableFormatter = TableFormatter.new(false, [ColumnKey.Name; 6], 0u64)
+        let first: str = formatter.format_timestamp(1_700_000_000u64)
+        let second: str = formatter.format_timestamp(1_700_000_000u64)
+        let third: str = formatter.format_timestamp(1_700_000_030u64)
+        assert first == second && first == third
+    }
+}
+
+test "table timestamp zero is dash" {
+    provide { std.sys.Clock.Live } {
+        let formatter: TableFormatter = TableFormatter.new(false, [ColumnKey.Name; 6], 0u64)
+        assert formatter.format_timestamp(0u64) == "-"
+    }
+}
+
+test "table permission directory cell plain" {
+    let cell: TableCell = TableCell.Permissions(0o040755)
+    assert cell.text(false) == "d755"
+}
+
+test "table permission directory cell colored" {
+    let cell: TableCell = TableCell.Permissions(0o040755)
+    assert cell.text(true) == "\u{1b}[34md\u{1b}[0m\u{1b}[36m7\u{1b}[0m\u{1b}[33m5\u{1b}[0m\u{1b}[31m5\u{1b}[0m"
+}
+
+test "table permission symlink cell plain" {
+    let cell: TableCell = TableCell.Permissions(0o120777)
+    assert cell.text(false) == "l777"
+}
+
+test "table permission file cell plain" {
+    let cell: TableCell = TableCell.Permissions(0o100644)
+    assert cell.text(false) == "-644"
+}
+
+test "table permission executable cell colored" {
+    let cell: TableCell = TableCell.Permissions(0o100754)
+    assert cell.text(true) == "\u{1b}[90m-\u{1b}[0m\u{1b}[36m7\u{1b}[0m\u{1b}[33m5\u{1b}[0m\u{1b}[31m4\u{1b}[0m"
+}
+
+test "table git cell renders plain suffix" {
+    let modified: str = git_change_icon(GitChange.Modified)
+    let untracked: str = git_untracked_icon()
+    let cell: TableCell = TableCell.Name {
+        tree_prefix: .None,
+        icon: .None,
+        name: "a",
+        is_dir: false,
+        codes: "",
+        git: .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }),
+        target: .None,
+    }
+    assert cell.text(false) == "a ${modified} ${untracked}"
+}
+
+test "table git cell renders colored suffix" {
+    let modified: str = git_change_icon(GitChange.Modified)
+    let untracked: str = git_untracked_icon()
+    let cell: TableCell = TableCell.Name {
+        tree_prefix: .None,
+        icon: .None,
+        name: "a",
+        is_dir: false,
+        codes: "",
+        git: .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }),
+        target: .None,
+    }
+    assert cell.text(true) == "a \u{1b}[33m${modified}\u{1b}[0m \u{1b}[35m${untracked}\u{1b}[0m"
+}
+
+test "table git layout has two icon lines" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (lines, _file_icon, _untracked) = table_test_git_lines()
+        assert lines.len() == 2u64
+    }
+}
+
+test "table git icon columns align across rows" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (lines, file_icon, _untracked) = table_test_git_lines()
+        let pos0: u64 = lines[0].find(file_icon) ?? 0u64
+        let pos1: u64 = lines[1].find(file_icon) ?? 0u64
+        let prefix0: view str = lines[0][0u64..pos0]
+        let prefix1: view str = lines[1][0u64..pos1]
+        assert std.text.char_count(prefix0) == std.text.char_count(prefix1)
+    }
+}
+
+test "table git first row starts with icon and name" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (lines, file_icon, _untracked) = table_test_git_lines()
+        let parts: Vec<str> = lines[0].split(" │")
+        assert parts[0].starts_with("│ ${file_icon} a")
+    }
+}
+
+test "table git first row ends with untracked icon" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (lines, _file_icon, untracked) = table_test_git_lines()
+        let parts: Vec<str> = lines[0].split(" │")
+        assert parts[0].ends_with(" ${untracked}")
+    }
+}
+
+test "table git second row starts with icon and long name" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let (lines, file_icon, _untracked) = table_test_git_lines()
+        let parts: Vec<str> = lines[1].split(" │")
+        assert parts[0].starts_with("│ ${file_icon} longname")
+    }
+}
+
+test "table git layout ignores escapes in names" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let entries: Vec<Entry> = [
+            Entry { name: "longname", git_status: .Some(GitStatus { untracked: false, tracked: .Some(GitChange.Modified) }) },
+            Entry { name: "a\u{1b}[31mb", git_status: .Some(GitStatus { untracked: false, tracked: .Some(GitChange.Modified) }) },
+        ]
+        let formatter: TableFormatter = TableFormatter.new(true, [ColumnKey.Name; 6], 1u64)
+        let output: str = formatter.format(entries, true, .None)
+        let widths: Vec<u64> = []
+        let lines: Vec<str> = output.lines()
+        for line in lines {
+            widths.push(TableFormatter.visible_width(line))
+        }
+        let same: bool = true
+        let i: u64 = 1u64
+        while i < widths.len() {
+            if widths[i] != widths[i - 1u64] { same = false }
+            i += 1u64
+        }
+        assert same
+    }
+}
+
+test "table tree line puts git icons after name" {
+    let entries: Vec<Entry> = [
+        Entry {
+            name: "a",
+            git_status: .Some(GitStatus { untracked: true, tracked: .None }),
+            tree_prefix: .Some("├── "),
+        },
+    ]
+    let formatter: TableFormatter = TableFormatter.new(true, [ColumnKey.Name; 6], 1u64)
+    let output: str = formatter.format_tree(entries, false)
+    let file_icon: str = get_icon("a", false)
+    let untracked: str = git_untracked_icon()
+    assert output == "├── ${file_icon} a ${untracked}\n"
+}
+
+test "table truncated name cell matches truncate cell" {
+    let cell: TableCell = table_test_truncated_name_cell()
+    for colour in [false, true] {
+        let text: str = cell.text(colour)
+        let width: u64 = cell.width(colour)
+        for max in 0u64..width {
+            let out: str = ""
+            let truncated_width: u64 = table_push_truncated_cell(mut out, cell, colour, max)
+            assert out == TableFormatter.truncate_cell(text, max) && truncated_width == TableFormatter.visible_width(out)
+        }
+    }
+}
+
+test "table truncated permission cell matches truncate cell" {
+    let cell: TableCell = TableCell.Permissions(0o100644)
+    for colour in [false, true] {
+        let text: str = cell.text(colour)
+        let width: u64 = cell.width(colour)
+        for max in 0u64..width {
+            let out: str = ""
+            let truncated_width: u64 = table_push_truncated_cell(mut out, cell, colour, max)
+            assert out == TableFormatter.truncate_cell(text, max) && truncated_width == TableFormatter.visible_width(out)
+        }
+    }
+}
+
+test "table name cell width ignores color styling" {
+    let cell: TableCell = table_test_truncated_name_cell()
+    assert cell.width(true) == TableFormatter.visible_width(cell.text(false))
+}
+
+test "table truncated git cell keeps suffix and fits width" {
+    let (cell, suffix, suffix_width) = table_test_truncated_git_case()
+    let width: u64 = suffix_width + 8u64
+    let out: str = ""
+    let ok: bool = table_push_truncated_git(mut out, cell, false, width)
+    assert ok && out.ends_with(suffix) && TableFormatter.visible_width(out) <= width
+}
+
+test "table truncated git cell truncates prefix with ellipsis" {
+    let (cell, suffix, suffix_width) = table_test_truncated_git_case()
+    let width: u64 = suffix_width + 8u64
+    let out: str = ""
+    let ok: bool = table_push_truncated_git(mut out, cell, false, width)
+    let prefix_len: u64 = if out.len() > suffix.len() { out.len() - suffix.len() } else { 0u64 }
+    let prefix: view str = out[0u64..prefix_len]
+    assert ok && out.ends_with(suffix) && prefix.ends_with("…")
+}
+
+test "table truncated git cell falls back when suffix fills width" {
+    let (cell, _suffix, suffix_width) = table_test_truncated_git_case()
+    let out: str = ""
+    let ok: bool = table_push_truncated_git(mut out, cell, false, suffix_width)
+    assert !ok && out.len() == 0u64
+}
+
+test "table escape display leaves printable text unchanged" {
+    assert escape_display("日本語 name") == "日本語 name"
+}
+
+test "table escape display escapes control characters" {
+    assert escape_display("a\nb\tc\r\u{7f}\u{1b}") == "a\\nb\\tc\\r\\x{7f}\\x{1b}"
+}
+
+test "table tree escapes control characters in name and target" {
+    let entries: Vec<Entry> = [table_test_control_entry()]
+    let formatter: TableFormatter = TableFormatter.new(false, [ColumnKey.Name; 6], 1u64)
+    let output: str = formatter.format_tree(entries, false)
+    assert output == "├── a\\nb\\tc\\x{1b}[31md -> tar\\x{1b}[31mget\\n\n"
+}
+
+test "table table escapes control characters in name and target" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let entries: Vec<Entry> = [table_test_control_entry()]
+        let formatter: TableFormatter = TableFormatter.new(false, [ColumnKey.Name; 6], 1u64)
+        let output: str = formatter.format(entries, false, .None)
+        let expected: str = "a\\nb\\tc\\x{1b}[31md -> tar\\x{1b}[31mget\\n"
+        assert output.contains(expected)
+    }
+}
+
+test "table control entry table has five lines" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let entries: Vec<Entry> = [table_test_control_entry()]
+        let formatter: TableFormatter = TableFormatter.new(false, [ColumnKey.Name; 6], 1u64)
+        let output: str = formatter.format(entries, false, .None)
+        assert output.lines().len() == 5u64
+    }
+}
+
+test "table renders borders header and right aligned size" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let entries: Vec<Entry> = [
+            Entry { name: "a", metadata: EntryMetadata { size: 5u64 } },
+            Entry { name: "bb", metadata: EntryMetadata { size: 100u64 } },
+        ]
+        let formatter: TableFormatter = TableFormatter.new(
+            false,
+            [ColumnKey.Name, ColumnKey.Size, ColumnKey.Name, ColumnKey.Name, ColumnKey.Name, ColumnKey.Name],
+            2u64,
+        )
+        let output: str = formatter.format(entries, false, .None)
+        let expected: str = "┌──────┬──────┐\n│ Name │ Size │\n├──────┼──────┤\n│ a    │   5B │\n│ bb   │ 100B │\n└──────┴──────┘\n"
+        assert output == expected
+    }
+}
+
+test "table format with no entries is empty" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let entries: Vec<Entry> = []
+        let formatter: TableFormatter = TableFormatter.new(false, [ColumnKey.Name; 6], 1u64)
+        assert formatter.format(entries, false, .None) == ""
+    }
+}

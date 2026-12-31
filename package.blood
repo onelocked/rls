@@ -1,0 +1,7 @@
+Package {
+    name: "rls"
+    version: "0.1.0"
+    src: "."
+    entry: "rls.main"
+    ffi: Ffi { symbols: ["readlink"] }
+}

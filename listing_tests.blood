@@ -1,0 +1,382 @@
+namespace rls
+
+priv fn listing_test_chmod(path: str, mode: u32) -> bool needs { std.os.Libc } {
+    let fd: std.os.Fd = try {
+        std.os.open(path, std.os.O_RDONLY | std.os.o_directory(), 0u32)?
+    } catch {
+        std.os.Errno { .. } => return false,
+    }
+    let ok: bool = try {
+        std.os.fchmod(fd.borrow().raw_fd(), mode)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    std.os.close_quiet(move fd)
+    ok
+}
+
+priv fn listing_test_args(directory: str) -> Args {
+    Args {
+        directories: [directory.clone()],
+        show_icons: false,
+        show_git: false,
+        no_color: true,
+        show_hidden: false,
+        show_links: false,
+        sort_dirs_first: false,
+        sort_case_sensitive: true,
+        sort_natural: true,
+        tree: false,
+        tree_depth: .None,
+    }
+}
+
+priv fn listing_names(entries: [Entry]) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..entries.len() {
+        names.push(entries[i].name.clone())
+    }
+    names
+}
+
+priv fn listing_link_target_for(entries: [Entry], name: str) -> Option<Option<str>> {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return .Some(entries[i].metadata.link_target.clone())
+        }
+    }
+    .None
+}
+
+priv fn listing_tree_rows(entries: [Entry]) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    for i in 0..entries.len() {
+        let name: str = entries[i].name.clone()
+        let prefix: str = match entries[i].tree_prefix.clone() {
+            .Some(text) => text,
+            .None => "",
+        }
+        rows.push((name, prefix))
+    }
+    rows
+}
+
+priv fn listing_status_of(entries: [Entry], name: str) -> Option<GitStatus> {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return entries[i].git_status
+        }
+    }
+    .None
+}
+
+test "listing collect_entries reports file metadata" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-file")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write(std.path.join(root, "file.txt"), std.bytes.of_str("hello"))?
+        let args: Args = listing_test_args(root)
+        let entries: Vec<Entry> = collect_entries(root, args)?
+        assert entries.len() == 1u64
+            && entries[0].name == "file.txt"
+            && entries[0].metadata.size == 5u64
+            && !entries[0].metadata.is_dir
+            && !entries[0].metadata.is_symlink
+            && entries[0].metadata.permissions != 0u32
+    }
+}
+
+test "listing collect_entries hides dotfiles unless show_hidden" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-hidden")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write(std.path.join(root, "visible"), std.bytes.of_str(""))?
+        std.sys.Fs.write(std.path.join(root, ".hidden"), std.bytes.of_str(""))?
+        let args: Args = listing_test_args(root)
+        let default_entries: Vec<Entry> = collect_entries(root, args)?
+        let default_names: Vec<str> = listing_names(default_entries.view_of())
+        args.show_hidden = true
+        let hidden_entries: Vec<Entry> = collect_entries(root, args)?
+        let hidden_names: Vec<str> = listing_names(hidden_entries.view_of())
+        hidden_names.sort()
+        assert default_names == ["visible"] && hidden_names == [".hidden", "visible"]
+    }
+}
+
+test "listing collect_entries reads symlink targets only with show_links" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-links")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write(std.path.join(root, "target.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.symlink("target.txt", std.path.join(root, "link.txt"))?
+        let args: Args = listing_test_args(root)
+        args.show_hidden = true
+        let before_entries: Vec<Entry> = collect_entries(root, args)?
+        let before: Option<Option<str>> = listing_link_target_for(before_entries.view_of(), "link.txt")
+        args.show_links = true
+        let after_entries: Vec<Entry> = collect_entries(root, args)?
+        let after: Option<Option<str>> = listing_link_target_for(after_entries.view_of(), "link.txt")
+        let root_entries: Vec<Entry> = collect_entries(std.path.join(root, "link.txt"), args)?
+        let no_target: Option<str> = .None
+        let target: Option<str> = .Some("target.txt")
+        assert before == .Some(no_target)
+            && after == .Some(target.clone())
+            && root_entries.len() == 1u64
+            && root_entries[0].name == "link.txt"
+            && root_entries[0].metadata.link_target == target
+    }
+}
+
+test "listing collect_entries handles a large directory" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-large")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        for i in 0..257u64 {
+            std.sys.Fs.write(std.path.join(root, "f$i"), std.bytes.of_str(""))?
+        }
+        let args: Args = listing_test_args(root)
+        let entries: Vec<Entry> = collect_entries(root, args)?
+        let all_named: bool = true
+        for i in 0..entries.len() {
+            if entries[i].name.is_empty() { all_named = false }
+        }
+        assert entries.len() == 257u64 && all_named
+    }
+}
+
+test "listing collect_entries lists every entry above the parallel threshold" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-parallel")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        for i in 0..257u64 {
+            std.sys.Fs.write(std.path.join(root, "p$i"), std.bytes.of_str("x"))?
+        }
+        let args: Args = listing_test_args(root)
+        let entries: Vec<Entry> = collect_entries(root, args)?
+        let names: Vec<str> = listing_names(entries.view_of())
+        let expected: Vec<str> = []
+        for i in 0..257u64 {
+            expected.push("p$i")
+        }
+        names.sort()
+        expected.sort()
+        let all_sized: bool = true
+        for i in 0..entries.len() {
+            if entries[i].metadata.size != 1u64 { all_sized = false }
+        }
+        assert names == expected && all_sized
+    }
+}
+
+test "listing collect_tree walks directories and respects depth" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-tree")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.make_dir_all(std.path.join(root, "alpha/nested"))?
+        std.sys.Fs.write(std.path.join(root, "alpha/nested/deep.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.write(std.path.join(root, "alpha/child.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.write(std.path.join(root, "beta.txt"), std.bytes.of_str(""))?
+        let args: Args = listing_test_args(root)
+        args.tree = true
+        args.sort_dirs_first = true
+        let (full_entries, full_errors): (Vec<Entry>, Vec<TreeError>) = collect_tree(root, args)?
+        let full_rows: Vec<(str, str)> = listing_tree_rows(full_entries.view_of())
+        args.tree_depth = .Some(1u64)
+        let (depth1_entries, depth1_errors): (Vec<Entry>, Vec<TreeError>) = collect_tree(root, args)?
+        let depth1_rows: Vec<(str, str)> = listing_tree_rows(depth1_entries.view_of())
+        args.tree_depth = .Some(2u64)
+        let (depth2_entries, depth2_errors): (Vec<Entry>, Vec<TreeError>) = collect_tree(root, args)?
+        let depth2_rows: Vec<(str, str)> = listing_tree_rows(depth2_entries.view_of())
+        let full_expected: Vec<(str, str)> = [
+            (root.clone(), ""),
+            ("alpha", "├── "),
+            ("nested", "│   ├── "),
+            ("deep.txt", "│   │   └── "),
+            ("child.txt", "│   └── "),
+            ("beta.txt", "└── "),
+        ]
+        let depth1_expected: Vec<(str, str)> = [
+            (root.clone(), ""),
+            ("alpha", "├── "),
+            ("beta.txt", "└── "),
+        ]
+        let depth2_expected: Vec<(str, str)> = [
+            (root.clone(), ""),
+            ("alpha", "├── "),
+            ("nested", "│   ├── "),
+            ("child.txt", "│   └── "),
+            ("beta.txt", "└── "),
+        ]
+        assert full_errors.is_empty()
+            && depth1_errors.is_empty()
+            && depth2_errors.is_empty()
+            && full_rows == full_expected
+            && depth1_rows == depth1_expected
+            && depth2_rows == depth2_expected
+    }
+}
+
+test "listing tree_entries attaches git statuses to root and children" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-git")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.make_dir_all(std.path.join(root, "sub"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "untracked"))?
+        std.sys.Fs.write(std.path.join(root, "tracked.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.write(std.path.join(root, "sub/changed.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.write(std.path.join(root, "untracked/child.txt"), std.bytes.of_str(""))?
+        let args: Args = listing_test_args(root)
+        args.tree = true
+        args.sort_dirs_first = true
+        let repo: Repo = Repo.parse(b" M tracked.txt\x00 M sub/changed.txt\x00?? untracked/\x00", b"")
+        let tree_prefix: Vec<u8> = []
+        let (entries, errors): (Vec<Entry>, Vec<TreeError>) = tree_entries(root, args, .Some((repo, tree_prefix)))?
+        let modified: Option<GitStatus> = .Some(GitStatus { untracked: false, tracked: .Some(GitChange.Modified) })
+        let untracked: Option<GitStatus> = .Some(GitStatus { untracked: true, tracked: .None })
+        let root_status: Option<GitStatus> = .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) })
+        let actual_root: Option<GitStatus> = entries[0].git_status
+        assert errors.is_empty()
+            && entries.len() > 0u64
+            && actual_root == root_status
+            && listing_status_of(entries.view_of(), "tracked.txt") == modified
+            && listing_status_of(entries.view_of(), "sub") == modified
+            && listing_status_of(entries.view_of(), "changed.txt") == modified
+            && listing_status_of(entries.view_of(), "untracked") == untracked
+            && listing_status_of(entries.view_of(), "child.txt") == untracked
+    }
+}
+
+test "listing tree records child errors and continues siblings" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        match std.os.current_euid() {
+            .Some(uid) => {
+                if uid == 0u32 { return }
+            },
+            .None => return,
+        }
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-errors")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        let bad: str = std.path.join(root, "a_bad")
+        std.sys.Fs.make_dir_all(bad)?
+        let ok_dir: str = std.path.join(root, "z_ok")
+        std.sys.Fs.make_dir_all(ok_dir)?
+        std.sys.Fs.write(std.path.join(ok_dir, "child.txt"), std.bytes.of_str(""))?
+        defer { let _: bool = listing_test_chmod(bad, 493u32) }
+        assert listing_test_chmod(bad, 0u32)
+        let args: Args = listing_test_args(root)
+        args.tree = true
+        args.sort_dirs_first = true
+        let (entries, errors): (Vec<Entry>, Vec<TreeError>) = collect_tree(root, args)?
+        let names: Vec<str> = listing_names(entries.view_of())
+        assert names.contains("a_bad")
+            && names.contains("child.txt")
+            && errors.len() == 1u64
+            && errors[0].path == bad
+            && errors[0].kind is std.sys.IoKind.Denied
+    }
+}
+
+test "listing collect_tree fails on a missing root" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-missing")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        let missing: str = std.path.join(root, "missing")
+        let args: Args = listing_test_args(root)
+        args.tree = true
+        let attempt: Result<(Vec<Entry>, Vec<TreeError>), std.sys.IoError> = try collect_tree(missing, args)
+        let kind: Option<std.sys.IoKind> = match attempt {
+            .Ok(_) => .None,
+            .Err(std.sys.IoError { kind, .. }) => .Some(kind),
+        }
+        assert kind == .Some(std.sys.IoKind.NotFound)
+    }
+}
+
+test "listing list_directory writes the table and tree output through stdio" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-stdio")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write(std.path.join(root, "file.txt"), std.bytes.of_str("hello"))?
+        let args: Args = listing_test_args(root)
+        let ok: bool = list_directory(root, args, false, .None)?
+        let out: str = std.sys.Stdio.Capture.stdout_text()?
+        std.sys.Stdio.Capture.clear_stdout()
+        let tree_args: Args = listing_test_args(root)
+        tree_args.tree = true
+        let ok_tree: bool = list_directory(root, tree_args, true, .None)?
+        let tree_out: str = std.sys.Stdio.Capture.stdout_text()?
+        let stderr_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert ok
+            && ok_tree
+            && out.contains("file.txt")
+            && out.ends_with("\n")
+            && tree_out.starts_with("\n")
+            && tree_out.contains("file.txt")
+            && stderr_out == ""
+    }
+}
+
+test "listing tree fast path keeps directories and symlink targets in no-color output" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-tree-fast")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.make_dir_all(std.path.join(root, "alpha"))?
+        std.sys.Fs.write(std.path.join(root, "alpha/child.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.write(std.path.join(root, "beta.txt"), std.bytes.of_str(""))?
+        std.sys.Fs.symlink("beta.txt", std.path.join(root, "link.txt"))?
+        let args: Args = listing_test_args(root)
+        args.tree = true
+        args.show_links = true
+        let ok: bool = list_directory(root, args, false, .None)?
+        let out: str = std.sys.Stdio.Capture.stdout_text()?
+        assert ok
+            && out.contains("├── alpha/")
+            && out.contains("│   └── child.txt")
+            && out.contains("└── link.txt -> beta.txt")
+    }
+}
+
+test "listing formats io failures with their os error number" {
+    assert format_io_kind(.NotFound) == "No such file or directory (os error 2)"
+        && format_io_kind(.Denied) == "Permission denied (os error 13)"
+}
+
+test "listing keeps a non-utf8 file name with its raw bytes" {
+    provide { std.sys.Host, std.os.Libc, std.os.FdAtSys, ListingReadlinkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("listing-raw")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        let raw_name: Vec<u8> = Vec.new()
+        raw_name.push(98u8)
+        raw_name.push(255u8)
+        raw_name.push(120u8)
+        let root_raw: Vec<u8> = std.bytes.of_str(root)
+        let raw_path: Vec<u8> = listing_raw_join(root_raw.view_of(), raw_name.view_of())
+        let fd: std.os.Fd = std.os.open_bytes(raw_path.view_of(), std.os.O_WRONLY | std.os.O_CREAT, 0o644u32)?
+        std.os.close_quiet(move fd)
+        let args: Args = listing_test_args(root)
+        let entries: Vec<Entry> = collect_entries(root, args)?
+        let raw_count: u64 = 0u64
+        let raw_ok: bool = false
+        for i in 0..entries.len() {
+            if entries[i].raw_name.len() > 0u64 {
+                raw_count += 1u64
+                raw_ok = entries[i].name == "b\u{fffd}x"
+                    && std.bytes.eq(entries[i].raw_name.view_of(), raw_name.view_of())
+            }
+        }
+        assert raw_count == 1u64 && raw_ok
+    }
+}

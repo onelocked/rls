@@ -1,0 +1,246 @@
+namespace rls
+
+@derive(Copy, Eq, Ord, Show)
+pub enum GitChange {
+    Renamed
+    Deleted
+    Added
+    Modified
+    Conflicted
+}
+
+@derive(Copy, Eq, Show)
+pub struct GitStatus {
+    pub untracked: bool = false
+    pub tracked: Option<GitChange> = .None
+}
+
+pub fn GitStatus.merge(a: GitStatus, b: GitStatus) -> GitStatus {
+    let tracked: Option<GitChange> = match a.tracked {
+        .Some(x) => match b.tracked {
+            .Some(y) => .Some(match std.Ord.cmp(x, y) {
+                .Greater => x,
+                .Less | .Equal => y,
+            }),
+            .None => .Some(x),
+        },
+        .None => b.tracked,
+    }
+    GitStatus { untracked: a.untracked || b.untracked, tracked }
+}
+
+pub struct Repo {
+    priv exact: Map<Vec<u8>, GitStatus>
+    priv dirs: Map<Vec<u8>, GitStatus>
+    priv untracked_dirs: Map<Vec<u8>, bool>
+}
+
+pub fn Repo.parse(output: [u8], prefix: [u8]) -> Repo {
+    let exact: Map<Vec<u8>, GitStatus> = Map.new()
+    let dirs: Map<Vec<u8>, GitStatus> = Map.new()
+    let untracked_dirs: Map<Vec<u8>, bool> = Map.new()
+    let at: u64 = 0
+    while at < output.len {
+        let end: u64 = std.bytes.find_byte(output, at, output.len, 0u8)
+        let record: [u8] = output[at..end]
+        at = if end < output.len { end + 1u64 } else { output.len }
+        if record.len < 4u64 { continue }
+        let x: u8 = record[0]
+        let y: u8 = record[1]
+        let raw_path: [u8] = record[3..record.len]
+        // Rename and copy records carry the source path as a second record.
+        if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+            if at < output.len {
+                let skip_end: u64 = std.bytes.find_byte(output, at, output.len, 0u8)
+                at = if skip_end < output.len { skip_end + 1u64 } else { output.len }
+            }
+        }
+        let status_opt: Option<GitStatus> = git_status_from_xy(x, y)
+        let .Some(status) = status_opt else { continue }
+        let is_dir: bool = raw_path.len > 0u64 && raw_path[raw_path.len - 1u64] == '/'
+        let stripped: u64 = raw_path.len - 1u64
+        let path: [u8] = if is_dir { raw_path[0..stripped] } else { raw_path }
+        if path.len == 0u64 { continue }
+        if prefix.len > 0u64 {
+            let under_prefix: bool = path.len > prefix.len
+                && std.bytes.starts_with(path, prefix)
+                && path[prefix.len] == '/'
+            if !std.bytes.eq(path, prefix) && !under_prefix {
+                if is_dir && status.untracked
+                    && prefix.len > path.len
+                    && std.bytes.starts_with(prefix, path)
+                    && prefix[path.len] == '/'
+                {
+                    untracked_dirs.insert(path.to_vec(), true)
+                }
+                continue
+            }
+        }
+        git_merge_into(mut exact, path, status)
+        git_merge_into(mut dirs, prefix, status)
+        if is_dir && status.untracked {
+            untracked_dirs.insert(path.to_vec(), true)
+        }
+        for idx in 0..path.len {
+            if path[idx] == '/' && idx > 0u64 && idx >= prefix.len {
+                git_merge_into(mut dirs, path[0..idx], status)
+            }
+        }
+    }
+    Repo { exact, dirs, untracked_dirs }
+}
+
+pub fn Repo.load(directory: str) -> Option<(Repo, Vec<u8>)> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let abs: str = try {
+        std.sys.Fs.resolve(directory)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let dir: str = abs.clone()
+    let root: str = ""
+    let found: bool = false
+    loop {
+        let git_path: str = std.path.join_in(flavor, dir, ".git")
+        let has_git: bool = try {
+            std.sys.Fs.exists(git_path)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if has_git {
+            root = dir.clone()
+            found = true
+            break
+        }
+        let parent: str = try {
+            std.path.parent_in(flavor, dir)?
+        } catch {
+            std.NotFound { .. } => break,
+        }
+        dir = parent
+    }
+    if !found { return .None }
+    let prefix: Vec<u8> = if abs == root {
+        Vec.new<u8>()
+    } else {
+        let ab: [u8] = abs
+        let rb: [u8] = root
+        let start: u64 = if rb.len > 0u64 && (rb[rb.len - 1u64] == '/' || rb[rb.len - 1u64] == '\\') {
+            rb.len
+        } else {
+            rb.len + 1u64
+        }
+        if start <= ab.len {
+            ab[start..ab.len].to_vec()
+        } else {
+            Vec.new<u8>()
+        }
+    }
+    let entries: Vec<(str, str)> = std.sys.Env.vars()
+    let env: Vec<str> = Vec.with_capacity<str>(entries.len())
+    for pair in entries {
+        let key: str = pair.0
+        let value: str = pair.1
+        if !git_is_env_override(key) {
+            env.push("${key}=${value}")
+        }
+    }
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "core.fsmonitor=false")
+    std.sys.arg(mut cmd, "--no-optional-locks")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, root)
+    std.sys.arg(mut cmd, "status")
+    std.sys.arg(mut cmd, "--porcelain=v1")
+    std.sys.arg(mut cmd, "-z")
+    cmd.env = .Some(env)
+    let output: std.sys.BytesOutput = try {
+        std.sys.run_bytes(cmd, 0u64)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if !(output.status is std.sys.Exit.Code { code: 0u8 }) { return .None }
+    let repo: Repo = Repo.parse(output.stdout.view_of(), prefix.view_of())
+    .Some((repo, prefix))
+}
+
+pub fn Repo.status_at(repo: Repo, path: [u8]) -> Option<GitStatus> {
+    let base_status: Option<GitStatus> = git_map_status_at(repo.exact, path)
+    let status: Option<GitStatus> = match git_map_status_at(repo.dirs, path) {
+        .Some(dir_status) => match base_status {
+            .Some(existing) => .Some(existing.merge(dir_status)),
+            .None => .Some(dir_status),
+        },
+        .None => base_status,
+    }
+    if !repo.has_untracked_ancestor(path) { return status }
+    match status {
+        .Some(existing) => {
+            let updated: GitStatus = GitStatus { untracked: true, tracked: existing.tracked }
+            .Some(updated)
+        },
+        .None => .Some(GitStatus { untracked: true }),
+    }
+}
+
+priv fn Repo.has_untracked_ancestor(repo: Repo, path: [u8]) -> bool {
+    for idx in 0..path.len {
+        if path[idx] == '/' && git_map_has_slice(repo.untracked_dirs, path[0..idx]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn git_is_env_override(key: str) -> bool {
+    key == "GIT_DIR"
+        || key == "GIT_WORK_TREE"
+        || key == "GIT_INDEX_FILE"
+        || key == "GIT_OBJECT_DIRECTORY"
+        || key == "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+        || key == "GIT_COMMON_DIR"
+        || key == "GIT_NAMESPACE"
+}
+
+priv fn git_map_status_at(m: Map<Vec<u8>, GitStatus>, path: [u8]) -> Option<GitStatus> {
+    let idx: u64 = try {
+        std.Map.index_of_slice<u8, GitStatus>(m, path)?
+    } catch {
+        std.NotFound { .. } => return .None,
+    }
+    let values: [GitStatus] = m.values_view()
+    if idx < values.len { .Some(values[idx]) } else { .None }
+}
+
+priv fn git_map_has_slice(m: Map<Vec<u8>, bool>, path: [u8]) -> bool {
+    let found: bool = try {
+        let _idx: u64 = std.Map.index_of_slice<u8, bool>(m, path)?
+        true
+    } catch {
+        std.NotFound { .. } => false,
+    }
+    found
+}
+
+priv fn git_merge_into(mut map: Map<Vec<u8>, GitStatus>, path: [u8], status: GitStatus) {
+    let current: Option<GitStatus> = git_map_status_at(map, path)
+    let next: GitStatus = match current {
+        .Some(existing) => existing.merge(status),
+        .None => status,
+    }
+    map.insert(path.to_vec(), next)
+}
+
+priv fn git_status_from_xy(x: u8, y: u8) -> Option<GitStatus> {
+    match (x, y) {
+        ('D', 'D') | ('A', 'U') | ('U', 'D') | ('U', 'A') | ('D', 'U') | ('A', 'A') | ('U', 'U') =>
+            .Some(GitStatus { tracked: .Some(GitChange.Conflicted) }),
+        ('?', '?') => .Some(GitStatus { untracked: true }),
+        ('R', _) | (_, 'R') => .Some(GitStatus { tracked: .Some(GitChange.Renamed) }),
+        ('D', _) | (_, 'D') => .Some(GitStatus { tracked: .Some(GitChange.Deleted) }),
+        ('A', _) | (_, 'A') => .Some(GitStatus { tracked: .Some(GitChange.Added) }),
+        ('M', _) | (_, 'M') | ('T', _) | (_, 'T') => .Some(GitStatus { tracked: .Some(GitChange.Modified) }),
+        _ => .None,
+    }
+}

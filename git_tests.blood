@@ -1,0 +1,195 @@
+namespace rls
+
+priv fn git_parse_root(out: [u8]) -> Repo {
+    let empty: [u8] = b""
+    Repo.parse(out, empty)
+}
+
+priv fn git_status_of(repo: Repo, path: str) -> Option<GitStatus> {
+    let bytes: [u8] = path
+    Repo.status_at(repo, bytes)
+}
+
+priv fn check_git_status(repo: Repo, path: str, expected: Option<GitStatus>) {
+    assert git_status_of(repo, path) == expected
+}
+
+test "parse records relative to repo root tracks modified file" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00R  src/renamed.rs\x00src/old.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "src/main.rs", .Some(GitStatus { tracked: .Some(GitChange.Modified) }))
+}
+
+test "parse records relative to repo root tracks untracked file" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00R  src/renamed.rs\x00src/old.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "src/new.rs", .Some(GitStatus { untracked: true }))
+}
+
+test "parse records relative to repo root tracks renamed file" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00R  src/renamed.rs\x00src/old.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "src/renamed.rs", .Some(GitStatus { tracked: .Some(GitChange.Renamed) }))
+}
+
+test "parse records relative to repo root omits unknown path" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00R  src/renamed.rs\x00src/old.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "src/other.rs", .None)
+}
+
+test "parse records relative to repo root aggregates src directory" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00R  src/renamed.rs\x00src/old.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "src", .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }))
+}
+
+test "directories aggregate untracked and modified status" {
+    let out: [u8] = b"?? pkg/a/x.rs\x00 M pkg/a/y.rs\x00UU pkg/b/c.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "pkg/a", .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }))
+}
+
+test "directories aggregate conflicted status" {
+    let out: [u8] = b"?? pkg/a/x.rs\x00 M pkg/a/y.rs\x00UU pkg/b/c.rs\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "pkg/b", .Some(GitStatus { tracked: .Some(GitChange.Conflicted) }))
+}
+
+test "untracked directory marks itself" {
+    let out: [u8] = b"?? node_modules/\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "node_modules", .Some(GitStatus { untracked: true }))
+}
+
+test "untracked directory marks direct child" {
+    let out: [u8] = b"?? node_modules/\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "node_modules/a.js", .Some(GitStatus { untracked: true }))
+}
+
+test "untracked directory marks nested child" {
+    let out: [u8] = b"?? node_modules/\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "node_modules/deep/a.js", .Some(GitStatus { untracked: true }))
+}
+
+test "nested untracked directory marks deep descendant" {
+    let out: [u8] = b"?? node_modules/\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "node_modules/pkg/a.js", .Some(GitStatus { untracked: true }))
+}
+
+test "untracked directory does not mark similarly prefixed sibling" {
+    let out: [u8] = b"?? node_modules/\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "node_modules2/a.js", .None)
+}
+
+test "root aggregates whole repository status" {
+    let out: [u8] = b" M src/main.rs\x00?? new/\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "", .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }))
+}
+
+test "empty porcelain output has no root status" {
+    let out: [u8] = b""
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "", .None)
+}
+
+test "exact directory record merges with descendant status" {
+    let out: [u8] = b"D  foo\x00A  foo/bar\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "foo", .Some(GitStatus { tracked: .Some(GitChange.Added) }))
+}
+
+test "exact entry keeps untracked ancestor status" {
+    let out: [u8] = b"?? node_modules/\x00 M node_modules/a.js\x00"
+    let repo: Repo = git_parse_root(out)
+    check_git_status(repo, "node_modules/a.js", .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }))
+}
+
+test "prefix filter keeps modified path under prefix" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "src/main.rs", .Some(GitStatus { tracked: .Some(GitChange.Modified) }))
+}
+
+test "prefix filter keeps untracked path under prefix" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "src/new.rs", .Some(GitStatus { untracked: true }))
+}
+
+test "prefix filter aggregates prefix directory" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "src", .Some(GitStatus { untracked: true, tracked: .Some(GitChange.Modified) }))
+}
+
+test "prefix filter drops similar prefix path" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "src2/x.rs", .None)
+}
+
+test "prefix filter drops unrelated path" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "other/lib.rs", .None)
+}
+
+test "prefix filter drops outside untracked directory descendants" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "outside/a", .None)
+}
+
+test "prefix filter drops root status" {
+    let out: [u8] = b" M src/main.rs\x00?? src/new.rs\x00 M other/lib.rs\x00 M src2/x.rs\x00?? outside/\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "", .None)
+}
+
+test "prefix filter drops untracked ancestor directory itself" {
+    let out: [u8] = b"?? a/b/\x00"
+    let prefix: [u8] = b"a/b/c"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "a/b", .None)
+}
+
+test "prefix filter keeps untracked descendant under directory" {
+    let out: [u8] = b"?? a/b/\x00"
+    let prefix: [u8] = b"a/b/c"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "a/b/c", .Some(GitStatus { untracked: true }))
+}
+
+test "prefix filter keeps deeper descendant under untracked directory" {
+    let out: [u8] = b"?? a/b/\x00"
+    let prefix: [u8] = b"a/b/c"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "a/b/c/d.rs", .Some(GitStatus { untracked: true }))
+}
+
+test "rename source record is skipped before prefix filtering" {
+    let out: [u8] = b"R  outside/new.rs\x00 M src/old.rs\x00 M src/main.rs\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "src/old.rs", .None)
+}
+
+test "rename source record does not hide following path" {
+    let out: [u8] = b"R  outside/new.rs\x00 M src/old.rs\x00 M src/main.rs\x00"
+    let prefix: [u8] = b"src"
+    let repo: Repo = Repo.parse(out, prefix)
+    check_git_status(repo, "src/main.rs", .Some(GitStatus { tracked: .Some(GitChange.Modified) }))
+}

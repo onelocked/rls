@@ -1,0 +1,113 @@
+namespace rls
+
+test "uppercase rust extension uses rust icon" {
+    assert get_icon("main.RS", false) == "\u{e7a8}"
+}
+
+test "uppercase png extension uses image icon" {
+    assert get_icon("PHOTO.PNG", false) == "\u{f1c5}"
+}
+
+test "cargo toml uses rust special icon" {
+    assert get_icon("Cargo.toml", false) == "\u{e7a8}"
+}
+
+test "package json uses javascript special icon" {
+    assert get_icon("package.json", false) == "\u{e781}"
+}
+
+test "uppercase gitignore uses git special icon" {
+    assert get_icon(".GITIGNORE", false) == "\u{e702}"
+}
+
+test "flake nix uses nix icon" {
+    assert get_icon("flake.nix", false) == "\u{f313}"
+}
+
+test "unknown extension uses default file icon" {
+    assert get_icon("notes.unknownext", false) == "\u{f016}"
+}
+
+test "file without extension uses default file icon" {
+    assert get_icon("notes", false) == "\u{f016}"
+}
+
+test "trailing dot has empty extension and uses default file icon" {
+    assert get_icon("notes.", false) == "\u{f016}"
+}
+
+test "full path uses final file component" {
+    assert get_icon("/tmp/project/main.rs", false) == "\u{e7a8}"
+}
+
+test "src folder uses source folder icon" {
+    assert get_icon("src", true) == "\u{f121}"
+}
+
+test "full path folder uses final folder component" {
+    assert get_icon("/tmp/project/src/", true) == "\u{f121}"
+}
+
+test "uppercase folder name uses folder icon" {
+    assert get_icon("NODE_MODULES", true) == "\u{e718}"
+}
+
+test "random folder uses default folder icon" {
+    assert get_icon("random-dir", true) == "\u{f07b}"
+}
+
+test "dockerfile special name overrides extension" {
+    assert get_icon("Dockerfile", false) == "\u{e7b0}"
+}
+
+test "env special name uses env icon" {
+    assert get_icon(".env", false) == "\u{f462}"
+}
+
+test "readme special name uses readme icon" {
+    assert get_icon("README.md", false) == "\u{f48a}"
+}
+
+test "test prefix filename uses test icon" {
+    assert get_icon("test.helpers", false) == "\u{f45e}"
+}
+
+test "file test suffix uses test icon" {
+    assert get_icon("notes.test.ts", false) == "\u{f45e}"
+}
+
+test "spec test suffix uses test icon" {
+    assert get_icon("notes.spec.js", false) == "\u{f45e}"
+}
+
+test "rc suffix uses config icon" {
+    assert get_icon("eslintrc", false) == "\u{f013}"
+}
+
+test "config js suffix uses config icon" {
+    assert get_icon("vite.config.ts", false) == "\u{f013}"
+}
+
+test "git untracked icon is returned" {
+    assert git_untracked_icon() == "\u{f474}"
+}
+
+test "conflicted git change icon is returned" {
+    assert git_change_icon(GitChange.Conflicted) == "\u{f0158}"
+}
+
+test "modified git change icon is returned" {
+    assert git_change_icon(GitChange.Modified) == "\u{f459}"
+}
+
+test "added git change icon is returned" {
+    assert git_change_icon(GitChange.Added) == "\u{f0fe}"
+}
+
+test "deleted git change icon is returned" {
+    assert git_change_icon(GitChange.Deleted) == "\u{f458}"
+}
+
+test "renamed git change icon is returned" {
+    assert git_change_icon(GitChange.Renamed) == "\u{f45a}"
+}

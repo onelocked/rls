@@ -1,0 +1,20 @@
+namespace rls
+
+pub struct EntryMetadata {
+    pub size: u64 = 0,
+    pub modified: u64 = 0,
+    pub is_dir: bool = false,
+    pub is_symlink: bool = false,
+    pub permissions: u32 = 0,
+    pub uid: u32 = 0,
+    pub gid: u32 = 0,
+    pub link_target: Option<str> = .None,
+}
+
+pub struct Entry {
+    pub name: str = "",
+    pub raw_name: Vec<u8> = Vec.new(),
+    pub metadata: EntryMetadata = EntryMetadata {},
+    pub git_status: Option<GitStatus> = .None,
+    pub tree_prefix: Option<str> = .None,
+}

@@ -3,7 +3,7 @@
 <img src="assets/rls.svg" alt="rls" width="360">
 
 <p>
-  <img alt="built with Rust" src="https://img.shields.io/badge/built%20with-Rust-eab08a?style=flat-square&labelColor=1c1713&logo=rust&logoColor=white">
+  <img alt="built with Blood" src="https://img.shields.io/badge/built%20with-Blood-dc1f3a?style=flat-square&labelColor=1c1713">
   <img alt="platform Linux" src="https://img.shields.io/badge/platform-Linux-e6d7a8?style=flat-square&labelColor=1c1713&logo=linux&logoColor=white">
   <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-a8c8a8?style=flat-square&labelColor=1c1713">
 </p>
@@ -47,14 +47,20 @@ entries, but user/group and other table columns are omitted. `--show-links`
 renders symlink targets as `name -> target` in tables and trees.
 With icons enabled, `--git` renders tracked/untracked status indicators.
 
-## Benchmarks
+## Build
 
-Comparing against eza with `hyperfine rls eza`:
+```sh
+nix build
+```
 
-| Metric | `rls` | `eza` | Difference |
-|---|---|---|---|
-| Wall time (mean ± σ) | **490.7 µs ± 144.2 µs** | 3.1 ms ± 0.7 ms | ~6.3× faster |
-| Memory (mean ± σ) | **3.6 MiB ± 0.2 MiB** | 6.6 MiB ± 0.1 MiB | ~1.8× less |
+Release binaries are statically linked against musl.
+
+Run the checks and tests through the development shell:
+
+```sh
+nix develop -c blood check
+nix develop -c blood test
+```
 
 ## Showcase
 
